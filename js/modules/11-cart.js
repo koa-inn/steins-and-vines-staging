@@ -5,6 +5,14 @@ if (typeof CART_KEYS === 'undefined' && typeof require !== 'undefined') {
   var PRODUCT_TABS = _c.PRODUCT_TABS;
 }
 
+// Test-only: js/lib/order-limits.js is concatenated ahead of this module in the
+// browser bundle (inert there — the functions are already defined).
+if (typeof orderLimitMaxQty === 'undefined' && typeof require === 'function') {
+  var _ol = require('../lib/order-limits.js');
+  var orderLimitIsLooseWeight = _ol.orderLimitIsLooseWeight;
+  var orderLimitMaxQty = _ol.orderLimitMaxQty;
+}
+
 var RESERVATION_KEY    = CART_KEYS.LEGACY_RESERVATION;  // legacy, for migration only
 var FERMENT_CART_KEY   = CART_KEYS.FERMENT;
 var INGREDIENT_CART_KEY = CART_KEYS.INGREDIENTS;
@@ -115,6 +123,23 @@ function getEffectiveMax(product) {
   return maxOrder;
 }
 
+// Phase 102 D-03: the quantity a cart line may actually reach. getEffectiveMax
+// is Infinity for a kit without max_order_qty and truncates fractional kg stock;
+// /api/checkout rejects any line over 100, so the UI clamps here instead.
+function getLineQtyLimit(product) {
+  var base = getEffectiveMax(product);
+  if (base <= 0) return 0;
+  var itemType = product._item_type || product.item_type || 'kit';
+  var stock = (itemType === 'ingredient' || itemType === 'service') ? parseFloat(product.stock) : undefined;
+  var limit = orderLimitMaxQty(product.unit, stock, product.max_order_qty);
+  if (orderLimitIsLooseWeight(product.unit)) {
+    // Fractional kg stock is honoured; max_order_qty still applies.
+    var maxOrder = parseInt(product.max_order_qty, 10);
+    return (maxOrder > 0) ? Math.min(limit, maxOrder) : limit;
+  }
+  return Math.min(base, limit);
+}
+
 // Cart line price. A Buy Kit ('kit-purchase') line is a take-home kit at the
 // kit-only price (retail_kit, = the Zoho catalog rate the server books);
 // every other kit is ferment-in-store (retail_instore = rate + fees). Reading
@@ -139,9 +164,10 @@ function setReservationQty(product, qty) {
     }
   }
 
-  var maxQty = getEffectiveMax(product);
+  var maxQty = getLineQtyLimit(product);
   if (maxQty <= 0 && qty > 0) return;
   if (qty > maxQty) qty = maxQty;
+  if (!isLooseWeightUnit(product.unit)) qty = Math.floor(qty);
 
   if (qty <= 0) {
     if (idx !== -1) {
@@ -212,7 +238,7 @@ function renderReserveControl(wrap, product, productKey) {
   wrap._reserveRenderer = renderReserveControl;
   wrap.innerHTML = '';
   var qty = getReservedQty(productKey);
-  var maxQty = getEffectiveMax(product);
+  var maxQty = getLineQtyLimit(product);
 
   if (qty === 0) {
     var reserveBtn = document.createElement('button');
@@ -237,7 +263,7 @@ function renderReserveControl(wrap, product, productKey) {
     var controls = document.createElement('div');
     controls.className = 'product-qty-controls';
 
-    var isWeight = typeof isWeightUnit === 'function' && isWeightUnit(product.unit);
+    var isWeight = isLooseWeightUnit(product.unit);
     var stepSize = isWeight ? 0.01 : 1;
     var decimals = isWeight ? 2 : 0;
 
@@ -316,8 +342,14 @@ function isWeightUnit(unit) {
   return u === 'kg' || u === 'g' || u.indexOf('kg') !== -1 || u.indexOf(' g') !== -1 || u === 'gram' || u === 'grams';
 }
 
+// Phase 102 D-04: only kg is sold by loose weight. Pre-packed gram items
+// (Amarillo-100g etc.) are priced per pack and behave like pcs.
+function isLooseWeightUnit(unit) {
+  return orderLimitIsLooseWeight(unit);
+}
+
 function hasWeightConfig(item) {
-  return isWeightUnit(item.unit);
+  return isLooseWeightUnit(item.unit);
 }
 
 function renderWeightControl(wrap, product, productKey) {
@@ -332,7 +364,7 @@ function renderWeightControl(wrap, product, productKey) {
   var stockAmt = parseFloat(product.stock) || 0;
   var maxVal = isKg
     ? (stockAmt > 0 ? Math.min(15, stockAmt) : 15)
-    : (parseFloat(product.high_amount) || 5000);
+    : Math.min(parseFloat(product.high_amount) || 5000, orderLimitMaxQty(unit, stockAmt, product.max_order_qty));
   var stepVal = isKg ? (parseFloat(product.step) || 0.01) : 10;
   var decimals = isKg ? 2 : 0;
   var pricePerUnit = parseFloat((product.price_per_unit || '0').replace(/[^0-9.]/g, '')) || 0;
@@ -565,7 +597,7 @@ function renderWeightControlCompact(wrap, product, productKey) {
   var stockAmt = parseFloat(product.stock) || 0;
   var maxVal = isKg
     ? (stockAmt > 0 ? Math.min(15, stockAmt) : 15)
-    : (parseFloat(product.high_amount) || 5000);
+    : Math.min(parseFloat(product.high_amount) || 5000, orderLimitMaxQty(unit, stockAmt, product.max_order_qty));
   var stepVal = isKg ? (parseFloat(product.step) || 0.01) : 10;
   var decimals = isKg ? 2 : 0;
   var pricePerUnit = parseFloat((product.price_per_unit || '0').replace(/[^0-9.]/g, '')) || 0;
@@ -782,7 +814,7 @@ function updateReservationBar() {
   var count = 0;
   items.forEach(function (item) {
     // Weight-based items count as 1 line item regardless of qty
-    count += isWeightUnit(item.unit) ? 1 : (parseFloat(item.qty) || 1);
+    count += isLooseWeightUnit(item.unit) ? 1 : (parseFloat(item.qty) || 1);
   });
 
   var sidebar = document.getElementById('cart-sidebar');
@@ -839,7 +871,7 @@ function buildCartWeightStepper(item, itemCartKey) {
   var isKgUnit = unitLower === 'kg' || unitLower.indexOf('kg') !== -1;
   var step = isKgUnit ? 0.01 : 1;
   var decimals = isKgUnit ? 2 : 0;
-  var max = getEffectiveMax(item);
+  var max = getLineQtyLimit(item);
 
   var qtyControls = document.createElement('div');
   qtyControls.className = 'product-qty-controls product-qty-controls--weight';
@@ -980,11 +1012,11 @@ function renderCartSidebar() {
     var controls = document.createElement('div');
     controls.className = 'cart-sidebar-item-controls';
 
-    var itemIsWeighted = isWeightUnit(item.unit);
+    var itemIsWeighted = isLooseWeightUnit(item.unit);
     if (itemIsWeighted) {
       controls.appendChild(buildCartWeightStepper(item, itemCartKey));
     } else {
-      var itemMax = getEffectiveMax(item);
+      var itemMax = getLineQtyLimit(item);
       var qtyControls = document.createElement('div');
       qtyControls.className = 'product-qty-controls';
 
@@ -1167,11 +1199,11 @@ function renderCartDrawer() {
     var controls = document.createElement('div');
     controls.className = 'cart-sidebar-item-controls';
 
-    var itemIsWeighted = isWeightUnit(item.unit);
+    var itemIsWeighted = isLooseWeightUnit(item.unit);
     if (itemIsWeighted) {
       controls.appendChild(buildCartWeightStepper(item, itemCartKey));
     } else {
-      var itemMax = getEffectiveMax(item);
+      var itemMax = getLineQtyLimit(item);
       var qtyControls = document.createElement('div');
       qtyControls.className = 'product-qty-controls';
 
@@ -1405,6 +1437,8 @@ if (typeof module !== 'undefined' && module.exports) {
     saveReservation: saveReservation, getReservedQty: getReservedQty, isReserved: isReserved,
     setReservationQty: setReservationQty, isWeightUnit: isWeightUnit, hasMinQtyIngredients: hasMinQtyIngredients,
     renderReserveControl: renderReserveControl, renderWeightControl: renderWeightControl,
-    getAllCartItems: getAllCartItems, getProductKey: getProductKey
+    getAllCartItems: getAllCartItems, getProductKey: getProductKey,
+    hasWeightConfig: hasWeightConfig, isLooseWeightUnit: isLooseWeightUnit,
+    getLineQtyLimit: getLineQtyLimit, updateReservationBar: updateReservationBar
   };
 }
