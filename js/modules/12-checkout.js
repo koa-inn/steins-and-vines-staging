@@ -17,6 +17,13 @@ if (typeof orderLimitQtyAllowed === 'undefined' && typeof require === 'function'
   var orderLimitIsLooseWeight = _olc.orderLimitIsLooseWeight;
 }
 
+// Phase 102 D-05: a cart line's type. Real lines carry item_type (11-cart.js);
+// _item_type is the legacy fallback. Only 'kit' lines are promo-eligible, the
+// same rule as the Maker's Fee kit count and the server (take-home
+// 'kit-purchase', ingredient and service lines are never discounted).
+function checkoutLineType(i) { return (i && (i.item_type || i._item_type)) || 'kit'; }
+function isPromoEligibleLine(i) { return checkoutLineType(i) === 'kit'; }
+
 // Phase 102 D-03: first cart line /api/checkout would reject (qty over the
 // limit, or a fractional count line), or null when every line is fine. Run
 // before the card is charged so an honest customer is never charged then voided.
@@ -66,6 +73,7 @@ var _paymentConfig = null;
 var _helcimTransactionId = null;
 var _helcimCheckoutToken = null;
 var _helcimSecretToken = null;
+var _helcimInvoiceNumber = null; // D-08: server-minted payment reference bound at initialize; never logged
 var _awaitingPaymentSubmit = false;
 var _checkoutSubmitting = false;
 var _paymentChargeInFlight = false;
@@ -79,6 +87,7 @@ window.addEventListener('pageshow', function (event) {
     _helcimTransactionId = null;
     _helcimCheckoutToken = null;
     _helcimSecretToken = null;
+    _helcimInvoiceNumber = null;
     _checkoutIdempotencyKey = null;
     _checkoutSubmitting = false;
     clearPaymentCooldown();
@@ -487,6 +496,13 @@ function renderPromoWidget(container) {
     : 'ferment';
   if (cartKey === 'ingredient') return;
 
+  // D-05: no promo box when nothing being checked out can take the discount
+  var _promoCartKey = getActiveCheckoutCart();
+  var _promoItems = _isDualCart ? getReservation(FERMENT_CART_KEY)
+    : (_promoCartKey ? getReservation(_promoCartKey) : getAllCartItems());
+  if (_promoItems.length === 0 && _promoCartKey && !_isDualCart) _promoItems = getAllCartItems();
+  if (!_promoItems.some(isPromoEligibleLine)) return;
+
   var row = document.createElement('div');
   row.className = 'promo-code-row';
   row.id = 'promo-code-row';
@@ -659,7 +675,7 @@ function renderReservationItems() {
     tdName.appendChild(nameSpan);
     // Apply promo discount to kits at render time (NOT persisted to localStorage)
     var effectiveDiscount = parseFloat(item.discount) || 0;
-    if (_promoApplied && item._item_type !== 'ingredient' && item._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(item)) {
       effectiveDiscount = _promoApplied.discountPct;
     }
     if (effectiveDiscount > 0) {
@@ -918,7 +934,7 @@ function renderReservationItems() {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     // Apply promo discount to kit items at render time
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100); sub += p * (i.qty || 1);
@@ -929,7 +945,7 @@ function renderReservationItems() {
   items.forEach(function (i) {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100);
@@ -1000,14 +1016,14 @@ function renderReservationItems() {
   if (_promoApplied) {
     var savingsTotal = 0;
     items.forEach(function (i) {
-      if (i._item_type !== 'ingredient' && i._item_type !== 'service') {
+      if (isPromoEligibleLine(i)) {
         var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
         savingsTotal += p * (i.qty || 1) * (_promoApplied.discountPct / 100);
       }
     });
     // Also include Maker's Fee + Materials Fee savings if loaded
     var kitQtyForSavings = items.reduce(function (sum, i) {
-      return (i._item_type !== 'ingredient' && i._item_type !== 'service') ? sum + (parseFloat(i.qty) || 1) : sum;
+      return (isPromoEligibleLine(i)) ? sum + (parseFloat(i.qty) || 1) : sum;
     }, 0);
     if (_makersFeeItem && _makersFeeItem.rate) {
       savingsTotal += parseFloat(_makersFeeItem.rate) * kitQtyForSavings * (_promoApplied.discountPct / 100);
@@ -1466,7 +1482,7 @@ function renderCheckoutIngredientSection() {
   fermentItems.forEach(function (i) {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100);
@@ -1526,7 +1542,7 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
     return items.map(function (i) {
       var discountVal = i.discount || 0;
       // Apply promo discount to kit items at submission time (not ingredient/service)
-      if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') {
+      if (_promoApplied && isPromoEligibleLine(i)) {
         discountVal = _promoApplied.discountPct;
       }
       return {
@@ -1541,11 +1557,6 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
 
   // Step 1: POST ferment cart
   var fermentLines = buildLines(fermentItems);
-
-  // Add milling if applicable
-  if (Object.keys(_milledItemKeys).length > 0 && _millingServiceItem && _millingServiceItem.item_id) {
-    fermentLines.push({ name: 'Milling Service', quantity: 1, rate: _millingServiceItem.rate, item_id: _millingServiceItem.item_id });
-  }
 
   // Get the selected timeslot (required for ferment order)
   var sel = document.querySelector('input[name="timeslot"]:checked');
@@ -1586,7 +1597,8 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
         ready_estimate: getReadyEstimateForCheckout(),
         terms_accepted: getCheckoutConsent().terms_accepted,
         newsletter_opt_in: getCheckoutConsent().newsletter_opt_in,
-        idempotency_key: _checkoutIdempotencyKey
+        idempotency_key: _checkoutIdempotencyKey,
+        invoice_number: _helcimInvoiceNumber || undefined
       })
     }).then(function (r) { return r.json(); })
     .then(function (fR) {
@@ -1599,6 +1611,10 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
       // Step 2: POST ingredient order (reuse same contact, no timeslot needed)
       // Fetch a fresh reCAPTCHA token — Google rejects reused tokens as "timeout-or-duplicate"
       var ingLines = buildLines(ingredientItems);
+      // D-06: milling is for ingredients (grain), so it is billed on the ingredient order
+      if (Object.keys(_milledItemKeys).length > 0 && _millingServiceItem && _millingServiceItem.item_id) {
+        ingLines.push({ name: 'Milling Service', quantity: 1, rate: _millingServiceItem.rate, item_id: _millingServiceItem.item_id });
+      }
       return new Promise(function (resolve) {
         getRecaptchaToken('checkout_ingredient', function (ingToken) { resolve(ingToken); });
       }).then(function (ingToken) {
@@ -1615,7 +1631,8 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
             cart_key: INGREDIENT_CART_KEY,
             terms_accepted: getCheckoutConsent().terms_accepted,
             newsletter_opt_in: false, // consent already sent with the ferment leg above
-            idempotency_key: _checkoutIdempotencyKey ? _checkoutIdempotencyKey + '-ing' : undefined
+            idempotency_key: _checkoutIdempotencyKey ? _checkoutIdempotencyKey + '-ing' : undefined,
+            invoice_number: _helcimInvoiceNumber || undefined
           })
         }).then(function (r) { return r.json(); });
       });
@@ -1782,7 +1799,7 @@ function updateDualCartTotalSummary() {
   fermentItems.forEach(function (i) {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100);
@@ -1884,6 +1901,7 @@ function setupReservationForm() {
         _helcimTransactionId = null;
         _helcimCheckoutToken = null;
         _helcimSecretToken = null;
+        _helcimInvoiceNumber = null;
         _awaitingPaymentSubmit = false;
         var sub2 = f.querySelector('button[type="submit"]');
         if (sub2) { sub2.disabled = false; sub2.textContent = 'Submit Payment'; }
@@ -1950,7 +1968,7 @@ function setupReservationForm() {
         var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
         var d = parseFloat(i.discount) || 0;
         // Apply promo discount to kit items in charge calculation
-        if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') {
+        if (_promoApplied && isPromoEligibleLine(i)) {
           d = _promoApplied.discountPct;
         }
         if (d > 0) p *= (1 - d / 100);
@@ -2016,6 +2034,7 @@ function setupReservationForm() {
                 _helcimTransactionId = null;
                 _helcimCheckoutToken = null;
                 _helcimSecretToken = null;
+                _helcimInvoiceNumber = null;
                 _checkoutIdempotencyKey = null;
                 showDualCartConfirmation(results);
               },
@@ -2053,19 +2072,21 @@ function setupReservationForm() {
           fetch(mwForPay + '/api/payment/initialize', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ amount: _dualCharge })
+            body: JSON.stringify({ amount: _dualCharge, bind_reference: true })
           }).then(function (r) { return r.json(); }).then(function (cfg) {
             if (!cfg || !cfg.checkoutToken) {
               throw new Error(cfg && cfg.error ? cfg.error : 'Payment initialization failed');
             }
             _helcimCheckoutToken = cfg.checkoutToken;
             _helcimSecretToken = cfg.secretToken || '';
+            _helcimInvoiceNumber = (typeof cfg.invoiceNumber === 'string') ? cfg.invoiceNumber : null;
             if (_dualSub) _dualSub.textContent = 'Waiting for payment...';
             appendHelcimPayIframe(cfg.checkoutToken);
           }).catch(function () {
             _awaitingPaymentSubmit = false;
             _helcimCheckoutToken = null;
             _helcimSecretToken = null;
+            _helcimInvoiceNumber = null;
             showToast('Payment not available — please try again later.', 'error');
             _checkoutSubmitting = false; if (_dualSub) { _dualSub.disabled = false; _dualSub.textContent = _dualOriginalText; }
           });
@@ -2097,8 +2118,8 @@ function setupReservationForm() {
     }
     sub.disabled = true; sub.textContent = 'Processing...';
 
-    var orderTot = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); orderTot += p * (i.qty || 1); });
-    var tax = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); tax += p * (i.qty || 1) * ((parseFloat(i.tax_percentage) || 0) / 100); });
+    var orderTot = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && isPromoEligibleLine(i)) { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); orderTot += p * (i.qty || 1); });
+    var tax = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && isPromoEligibleLine(i)) { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); tax += p * (i.qty || 1) * ((parseFloat(i.tax_percentage) || 0) / 100); });
     if (_makersFeeItem && (parseFloat(_makersFeeItem.tax_percentage) || 0) > 0) {
       var _scMfRateBase = parseFloat(_makersFeeItem.rate) || 45;
       // Apply promo discount to Maker's Fee in single-cart charge calculation
@@ -2139,19 +2160,21 @@ function setupReservationForm() {
         fetch(mw + '/api/payment/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ amount: Math.round(charge * 100) / 100 })
+          body: JSON.stringify({ amount: Math.round(charge * 100) / 100, bind_reference: true })
         }).then(function (r) { return r.json(); }).then(function (cfg) {
           if (!cfg || !cfg.checkoutToken) {
             throw new Error(cfg && cfg.error ? cfg.error : 'Payment initialization failed');
           }
           _helcimCheckoutToken = cfg.checkoutToken;
           _helcimSecretToken = cfg.secretToken || '';
+          _helcimInvoiceNumber = (typeof cfg.invoiceNumber === 'string') ? cfg.invoiceNumber : null;
           sub.textContent = 'Waiting for payment...';
           appendHelcimPayIframe(cfg.checkoutToken);
         }).catch(function (initErr) {
           _awaitingPaymentSubmit = false;
           _helcimCheckoutToken = null;
           _helcimSecretToken = null;
+          _helcimInvoiceNumber = null;
           showToast('Payment not available — please try again later.', 'error');
           sub.disabled = false; sub.textContent = originalBtnText; _checkoutSubmitting = false;
         });
@@ -2172,12 +2195,14 @@ function setupReservationForm() {
       pProm.then(function (pR) {
         return fetch(mw + '/api/contacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: document.getElementById('res-name').value, email: document.getElementById('res-email').value, phone: document.getElementById('res-phone').value }) }).then(function (r) { return r.json(); }).then(function (cD) {
           var slot = sel ? sel.value : 'In-store pickup'; var parts = slot.split(' ');
-          var bProm = (slot === 'Walk-in \u2014 Immediate') ? Promise.resolve({ booking_id: null, timeslot: slot }) : fetch(mw + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: parts[0], time: parts.slice(1).join(' '), customer: { name: document.getElementById('res-name').value, email: document.getElementById('res-email').value }, notes: items.map(function (i) { return i.name; }).join(', ') }) }).then(function (r) { return r.json(); });
+          // D-07: only kit orders with a chosen timeslot book; ingredient-only orders do not
+          var needsBooking = hasK && !!sel && slot !== 'Walk-in \u2014 Immediate';
+          var bProm = !needsBooking ? Promise.resolve({ booking_id: null, timeslot: slot }) : fetch(mw + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: parts[0], time: parts.slice(1).join(' '), customer: { name: document.getElementById('res-name').value, email: document.getElementById('res-email').value }, notes: items.map(function (i) { return i.name; }).join(', ') }) }).then(function (r) { return r.json(); });
           return bProm.then(function (bD) {
             var lines = items.map(function (i) {
               var lineDiscount = i.discount || 0;
               // Apply promo discount to kit items at submission time
-              if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') {
+              if (_promoApplied && isPromoEligibleLine(i)) {
                 lineDiscount = _promoApplied.discountPct;
               }
               return { name: i.name, quantity: i.qty || 1, rate: parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0, item_id: i.zoho_item_id, discount: lineDiscount };
@@ -2200,7 +2225,8 @@ function setupReservationForm() {
                 ready_estimate: getReadyEstimateForCheckout(),
                 terms_accepted: getCheckoutConsent().terms_accepted,
                 newsletter_opt_in: getCheckoutConsent().newsletter_opt_in,
-                idempotency_key: _checkoutIdempotencyKey
+                idempotency_key: _checkoutIdempotencyKey,
+                invoice_number: _helcimInvoiceNumber || undefined
               })
             }).then(function (r) { return r.json(); });
           });
@@ -2218,6 +2244,7 @@ function setupReservationForm() {
         _helcimTransactionId = null;
         _helcimCheckoutToken = null;
         _helcimSecretToken = null;
+        _helcimInvoiceNumber = null;
         _checkoutIdempotencyKey = null;
 
         // Clear promo state after successful checkout (prevents stale state on back-navigation)
@@ -2320,7 +2347,7 @@ if (typeof module !== 'undefined' && module.exports) {
     _setPaymentChargeInFlightForTest: function (v) { _paymentChargeInFlight = v; },
     _setTransactionIdForTest: function (v) { _helcimTransactionId = v; },
     _setSecretTokenForTest: function (v) { _helcimSecretToken = v; },
-    _getPaymentStateForTest: function () { return { chargeInFlight: _paymentChargeInFlight, checkoutToken: _helcimCheckoutToken, secretToken: _helcimSecretToken, transactionId: _helcimTransactionId, idempotencyKey: _checkoutIdempotencyKey }; },
+    _getPaymentStateForTest: function () { return { chargeInFlight: _paymentChargeInFlight, checkoutToken: _helcimCheckoutToken, secretToken: _helcimSecretToken, transactionId: _helcimTransactionId, idempotencyKey: _checkoutIdempotencyKey, invoiceNumber: _helcimInvoiceNumber }; },
     _extractHelcimTransactionId: extractHelcimTransactionId,
     generateIdempotencyKey: generateIdempotencyKey,
     clearPaymentCooldown: clearPaymentCooldown,
@@ -2328,6 +2355,10 @@ if (typeof module !== 'undefined' && module.exports) {
     setupBeerWaitlistFormForTest: setupBeerWaitlistForm,
     // Test-only: wire the checkout form submit handler against the current DOM
     setupReservationFormForTest: setupReservationForm,
-    findLineOverLimit: findLineOverLimit
+    findLineOverLimit: findLineOverLimit,
+    checkoutLineType: checkoutLineType,
+    isPromoEligibleLine: isPromoEligibleLine,
+    submitDualCart: submitDualCart,
+    _setMillingForTest: function (keys, svc) { _milledItemKeys = keys; _millingServiceItem = svc; }
   };
 }

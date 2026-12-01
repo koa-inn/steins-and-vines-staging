@@ -1627,6 +1627,8 @@ function updateHopsCartFab() {
 }
 
 document.addEventListener('DOMContentLoaded', function () {
+  // D-05: hops are ingredients; route the cart link to the ingredient cart
+  if (typeof _activeCartTab !== 'undefined') _activeCartTab = 'ingredients';
   var catalog = document.getElementById('hops-catalog');
   if (catalog) {
     catalog.innerHTML = '<div class="hops-loading"><p>Loading hops...</p></div>';
