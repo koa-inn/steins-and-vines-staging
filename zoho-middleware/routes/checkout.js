@@ -10,6 +10,7 @@ var helpers = require('../lib/checkout-helpers');
 var moneyPath = require('../lib/money-path');
 var brewpadIntegration = require('../lib/brewpad-integration');
 var redact = require('../lib/redact');
+var orderLimits = require('../lib/order-limits');
 var closedOnRedisError = require('../lib/redis-guard').closedOnRedisError;
 var captureExceptionSafe = require('../lib/sentry-capture').captureExceptionSafe;
 
@@ -133,7 +134,7 @@ router.post('/api/checkout', async function (req, res) {
     // grain), so the floor must be > 0, not >= 1. Matches the kiosk POS guard
     // in pos.js. A `< 1` floor here charged the card then 400'd the order for
     // any sub-1kg line, orphaning the payment (no Zoho record, no void).
-    if (vQty <= 0 || vQty > 100) {
+    if (!orderLimits.isServerLineQtyValid(vQty)) {
       return rejectWithVoid(res, body, 400, 'Invalid quantity for item ' + v, req.id);
     }
     if (vRate < 0 || vRate > 10000) {
@@ -329,10 +330,24 @@ async function processCheckout(body, idempotencyKey, res, zohoOffline, reqId) {
       }
     }
 
+    // A kit line is neither a service nor an ingredient, and never sits on the
+    // ingredients cart. Shared by the promo scope (D-05) and the Maker's Fee count.
+    var isIngredientCart = body.cart_key === 'sv-cart-ingredients';
+    function isKitLine(item) {
+      if (isIngredientCart) return false;
+      var isService = Array.isArray(services) &&
+        services.some(function (s) { return s && s.item_id === item.item_id; });
+      var isIngredient = Array.isArray(ingredients) &&
+        ingredients.some(function (ing) { return ing && ing.item_id === item.item_id; });
+      return !isService && !isIngredient;
+    }
+    var hasKitLine = body.items.some(isKitLine);
+
     // --- Promo code re-validation (server-authoritative) ---
     // Acquire lock to prevent concurrent double-burn (Pitfall 1 from RESEARCH.md)
+    // D-05: FIRSTBATCH only ever applies to orders that contain a kit line.
     var promoDiscount = 0;
-    if (body.promo_code === 'FIRSTBATCH' && customerEmail) {
+    if (body.promo_code === 'FIRSTBATCH' && customerEmail && hasKitLine) {
       var promoKey = C.CACHE_KEYS.PROMO_REDEEMED_PREFIX + customerEmail.toLowerCase();
 
       // Acquire per-email lock to prevent two simultaneous checkout requests burning the same code.
@@ -380,6 +395,19 @@ async function processCheckout(body, idempotencyKey, res, zohoOffline, reqId) {
           item.discount = 0;
         }
       });
+    } else {
+      // D-05: with a valid promo the server sets every line discount itself.
+      // Kit lines get exactly the promo %, every other line gets 0.
+      (body.items || []).forEach(function (item) {
+        if (isKitLine(item)) {
+          item.discount = promoDiscount;
+        } else {
+          if (item.discount && parseFloat(item.discount) > 0) {
+            log.info('[checkout] Promo not applicable to non-kit line ' + item.item_id);
+          }
+          item.discount = 0;
+        }
+      });
     }
 
     // Resolve the Maker's Fee and Materials Fee items now — needed for both stripping and injection below.
@@ -409,16 +437,9 @@ async function processCheckout(body, idempotencyKey, res, zohoOffline, reqId) {
     // Per D-11: when promo is active, apply 20% discount to Maker's Fee rate.
     // Ingredient-only carts (cart_key=sv-cart-ingredients) never have kits.
     var kitQtyTotal = 0;
-    var isIngredientCart = body.cart_key === 'sv-cart-ingredients';
-    if (!isIngredientCart) {
-      for (var kqi = 0; kqi < checkoutItems.length; kqi++) {
-        var kqiItem = checkoutItems[kqi];
-        var kqiIsService = Array.isArray(services) &&
-          services.some(function (s) { return s && s.item_id === kqiItem.item_id; });
-        var kqiIsIngredient = Array.isArray(ingredients) &&
-          ingredients.some(function (ing) { return ing && ing.item_id === kqiItem.item_id; });
-        if (!kqiIsService && !kqiIsIngredient) kitQtyTotal += (Number(kqiItem.quantity) || 1);
-      }
+    for (var kqi = 0; kqi < checkoutItems.length; kqi++) {
+      var kqiItem = checkoutItems[kqi];
+      if (isKitLine(kqiItem)) kitQtyTotal += (Number(kqiItem.quantity) || 1);
     }
     if (kitQtyTotal > 0) {
       if (!makersFeeItem) {
