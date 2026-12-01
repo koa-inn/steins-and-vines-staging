@@ -8,6 +8,7 @@ var C = require('../lib/constants');
 
 var ledger = require('../lib/inventory-ledger');
 var authTiers = require('../lib/authTiers');
+var publicCatalog = require('../lib/public-catalog');
 
 var quota = require('../lib/zoho-quota');
 
@@ -119,6 +120,31 @@ function fetchDetails(itemIds, opts) {
   return (opts && opts.force) ? fetchItemDetailsBulk(itemIds, { force: true }) : fetchItemDetailsBulk(itemIds);
 }
 
+// ---------------------------------------------------------------------------
+// Public projection (Phase 102 D-01)
+// ---------------------------------------------------------------------------
+// Caches hold FULL Zoho objects (checkout and recipe pricing read them). Callers
+// without a credential get the allowlisted shape from lib/public-catalog.js,
+// applied at the response boundary of EVERY serving path (cache, file, stale,
+// snapshot, fresh, lock-wait, overlay-failure). A new serving branch on these
+// feeds MUST pass its items through applyProject(). Legacy key, kiosk device
+// token and staff session keep the full objects. resolveTier failure fails
+// closed to the public shape.
+function publicProjector(req, kind) {
+  function project(items) { return publicCatalog.projectPublicItems(kind, items); }
+  return Promise.resolve().then(function () {
+    return authTiers.resolveTier(req);
+  }).then(function (tier) {
+    return authTiers.allowKiosk(tier) ? null : project;
+  }, function () {
+    return project;
+  });
+}
+
+function applyProject(project, items) {
+  return project ? project(items) : items;
+}
+
 function writeLastGood(key, atKey, items) {
   if (!Array.isArray(items) || items.length === 0) return;
   cache.set(key, items, LASTGOOD_TTL);
@@ -130,12 +156,13 @@ function writeLastGood(key, atKey, items) {
  * with source: 'stale'. Resolves true when served, false when there is no copy
  * (the caller then sends its existing error response). Never rejects.
  */
-function serveLastGood(res, key, atKey, tag) {
+function serveLastGood(res, key, atKey, tag, project) {
   return Promise.all([cache.get(key), cache.get(atKey)]).then(function (r) {
     var items = r[0];
     var at = typeof r[1] === 'string' ? r[1] : null;
     if (!Array.isArray(items) || items.length === 0 || res.headersSent) return false;
     log.warn(tag + ' Serving last-good copy (' + items.length + ' items, from ' + (at || 'unknown') + ')');
+    items = applyProject(project, items);
     return ledger.overlayStock(items).then(function (overlaid) {
       res.json({ source: 'stale', stale_at: at, items: overlaid });
       return true;
@@ -391,18 +418,25 @@ function doRefreshProducts(opts) {
 // ---------------------------------------------------------------------------
 
 router.get('/api/products', function (req, res) {
-  cache.get(PRODUCTS_CACHE_KEY)
+  return publicProjector(req, 'products').then(function (project) {
+    return serveProducts(res, project);
+  });
+});
+
+function serveProducts(res, project) {
+  return cache.get(PRODUCTS_CACHE_KEY)
     .then(function (cached) {
       if (cached) {
         log.info('[api/products] Cache hit (' + cached.length + ' items)');
         if (!Object.keys(_kitItemIds).length) {
           cached.forEach(function (item) { _kitItemIds[item.item_id] = true; });
         }
-        ledger.overlayStock(cached).then(function (overlaid) {
+        var shownCached = applyProject(project, cached);
+        ledger.overlayStock(shownCached).then(function (overlaid) {
           res.json({ source: 'cache', items: overlaid });
         }).catch(function (err) {
           log.error('[api/products] overlayStock failed: ' + err.message);
-          res.json({ source: 'cache', items: cached });
+          res.json({ source: 'cache', items: shownCached });
         });
 
         // Stale-while-revalidate: if cache is older than soft TTL, refresh in background
@@ -431,11 +465,12 @@ router.get('/api/products', function (req, res) {
         // Also populate Redis cache from file
         cache.set(PRODUCTS_CACHE_KEY, fileData, PRODUCTS_CACHE_TTL);
         cache.set(PRODUCTS_CACHE_TS_KEY, Date.now(), PRODUCTS_CACHE_TTL);
-        ledger.overlayStock(fileData).then(function (overlaid) {
+        var shownFile = applyProject(project, fileData);
+        ledger.overlayStock(shownFile).then(function (overlaid) {
           res.json({ source: 'file-cache', items: overlaid });
         }).catch(function (err) {
           log.error('[api/products] overlayStock failed: ' + err.message);
-          res.json({ source: 'file-cache', items: fileData });
+          res.json({ source: 'file-cache', items: shownFile });
         });
         // Trigger background refresh
         refreshProducts(BACKGROUND).catch(function (err) {
@@ -446,7 +481,7 @@ router.get('/api/products', function (req, res) {
 
       // 261029-zq1: the last good Zoho refresh (Redis) beats the static repo
       // snapshot — serve it stale and refresh in the background.
-      return serveLastGood(res, C.CACHE_KEYS.PRODUCTS_LASTGOOD, C.CACHE_KEYS.PRODUCTS_LASTGOOD_AT, '[api/products]')
+      return serveLastGood(res, C.CACHE_KEYS.PRODUCTS_LASTGOOD, C.CACHE_KEYS.PRODUCTS_LASTGOOD_AT, '[api/products]', project)
         .then(function (served) {
           if (served) {
             refreshProducts(BACKGROUND).catch(function (err) {
@@ -454,16 +489,16 @@ router.get('/api/products', function (req, res) {
             });
             return;
           }
-          return serveProductsFromSnapshotOrZoho(res);
+          return serveProductsFromSnapshotOrZoho(res, project);
         });
     })
     .catch(function (err) {
       log.error('[api/products] ' + err.message);
       if (!res.headersSent) res.status(502).json({ error: 'Unable to fetch products' });
     });
-});
+}
 
-function serveProductsFromSnapshotOrZoho(res) {
+function serveProductsFromSnapshotOrZoho(res, project) {
   return Promise.resolve().then(function () {
       // Try static snapshot as last resort before hitting Zoho (avoids rate-limit storms)
       var snapshotData = null;
@@ -483,7 +518,7 @@ function serveProductsFromSnapshotOrZoho(res) {
         snapshotData.forEach(function (item) { _kitItemIds[item.item_id] = true; });
         cache.set(PRODUCTS_CACHE_KEY, snapshotData, PRODUCTS_CACHE_TTL);
         cache.set(PRODUCTS_CACHE_TS_KEY, Date.now(), PRODUCTS_CACHE_TTL);
-        res.json({ source: 'snapshot', items: snapshotData });
+        res.json({ source: 'snapshot', items: applyProject(project, snapshotData) });
         // Trigger background refresh from Zoho when rate limit clears
         refreshProducts(BACKGROUND).catch(function (err) {
           log.warn('[api/products] Background snapshot→Zoho refresh failed: ' + err.message);
@@ -495,22 +530,24 @@ function serveProductsFromSnapshotOrZoho(res) {
       return refreshProducts()
         .then(function (enriched) {
           if (enriched && enriched.length) {
-            return ledger.overlayStock(enriched).then(function (overlaid) {
+            var shownFresh = applyProject(project, enriched);
+            return ledger.overlayStock(shownFresh).then(function (overlaid) {
               res.json({ source: 'zoho', items: overlaid });
             }).catch(function (err) {
               log.error('[api/products] overlayStock failed: ' + err.message);
-              res.json({ source: 'zoho', items: enriched });
+              res.json({ source: 'zoho', items: shownFresh });
             });
           }
           // refreshProducts() returned early (cooldown or lock held by another instance).
           // Check if another instance populated the cache in the meantime.
           return cache.get(PRODUCTS_CACHE_KEY).then(function (cached) {
             if (cached && cached.length) {
-              return ledger.overlayStock(cached).then(function (overlaid) {
+              var shownLock = applyProject(project, cached);
+              return ledger.overlayStock(shownLock).then(function (overlaid) {
                 res.json({ source: 'cache', items: overlaid });
               }).catch(function (err) {
                 log.error('[api/products] overlayStock failed: ' + err.message);
-                res.json({ source: 'cache', items: cached });
+                res.json({ source: 'cache', items: shownLock });
               });
             }
             res.status(502).json({ error: 'Unable to fetch products' });
@@ -524,11 +561,17 @@ function serveProductsFromSnapshotOrZoho(res) {
  * Returns active service-type items from Zoho Inventory, cached for 5 minutes.
  */
 router.get('/api/services', function (req, res) {
-  cache.get(SERVICES_CACHE_KEY)
+  return publicProjector(req, 'services').then(function (project) {
+    return serveServices(res, project);
+  });
+});
+
+function serveServices(res, project) {
+  return cache.get(SERVICES_CACHE_KEY)
     .then(function (cached) {
       if (cached) {
         log.info('[api/services] Cache hit');
-        return res.json({ source: 'cache', items: cached });
+        return res.json({ source: 'cache', items: applyProject(project, cached) });
       }
 
       log.info('[api/services] Cache miss — fetching from Zoho Inventory');
@@ -558,7 +601,7 @@ router.get('/api/services', function (req, res) {
                 item.tax_percentage = _pct;
               });
               cache.set(SERVICES_CACHE_KEY, items, SERVICES_CACHE_TTL);
-              res.json({ source: 'zoho', items: items });
+              res.json({ source: 'zoho', items: applyProject(project, items) });
             });
         });
     })
@@ -584,12 +627,12 @@ router.get('/api/services', function (req, res) {
           log.info('[api/services] Snapshot fallback hit (' + svcItems.length + ' items)');
           // Short TTL: 5min so Zoho is retried reasonably quickly once rate-limit clears
           cache.set(SERVICES_CACHE_KEY, svcItems, 300);
-          return res.json({ source: 'snapshot', items: svcItems });
+          return res.json({ source: 'snapshot', items: applyProject(project, svcItems) });
         }
       } catch {}
       res.status(502).json({ error: 'Unable to fetch services' });
     });
-});
+}
 
 /**
  * Fetch, enrich, and cache ingredients from Zoho Inventory.
@@ -777,22 +820,27 @@ router.get('/api/ingredients', function (req, res) {
   if (req.query && req.query.include_internal === '1') {
     return isAdminGrade(req).then(function (isAdmin) {
       if (isAdmin) return serveFullIngredients(res);
-      return servePublicIngredients(req, res);
+      return publicProjector(req, 'ingredients').then(function (project) {
+        return servePublicIngredients(req, res, project);
+      });
     });
   }
-  return servePublicIngredients(req, res);
+  return publicProjector(req, 'ingredients').then(function (project) {
+    return servePublicIngredients(req, res, project);
+  });
 });
 
-function servePublicIngredients(req, res) {
-  cache.get(INGREDIENTS_CACHE_KEY)
+function servePublicIngredients(req, res, project) {
+  return cache.get(INGREDIENTS_CACHE_KEY)
     .then(function (cached) {
       if (cached && cached.length > 0) {
         log.info('[api/ingredients] Cache hit (' + cached.length + ' items)');
-        ledger.overlayStock(cached).then(function (overlaid) {
+        var shownCached = applyProject(project, cached);
+        ledger.overlayStock(shownCached).then(function (overlaid) {
           res.json({ source: 'cache', items: overlaid });
         }).catch(function (err) {
           log.error('[api/ingredients] overlayStock failed: ' + err.message);
-          res.json({ source: 'cache', items: cached });
+          res.json({ source: 'cache', items: shownCached });
         });
 
         // Stale-while-revalidate: if cache is older than soft TTL, refresh in background
@@ -817,11 +865,12 @@ function servePublicIngredients(req, res) {
       if (fileData && fileData.length > 0) {
         log.info('[api/ingredients] File fallback hit (' + fileData.length + ' items)');
         cache.set(INGREDIENTS_CACHE_KEY, fileData, INGREDIENTS_CACHE_TTL);
-        ledger.overlayStock(fileData).then(function (overlaid) {
+        var shownFile = applyProject(project, fileData);
+        ledger.overlayStock(shownFile).then(function (overlaid) {
           res.json({ source: 'file-cache', items: overlaid });
         }).catch(function (err) {
           log.error('[api/ingredients] overlayStock failed: ' + err.message);
-          res.json({ source: 'file-cache', items: fileData });
+          res.json({ source: 'file-cache', items: shownFile });
         });
         // Trigger background refresh. Deferred via Promise.resolve so even a
         // synchronous throw cannot reach the outer .catch and double-send.
@@ -833,7 +882,7 @@ function servePublicIngredients(req, res) {
 
       // 261029-zq1: the last good Zoho refresh (Redis) beats the static repo
       // snapshot — serve it stale and refresh in the background.
-      return serveLastGood(res, C.CACHE_KEYS.INGREDIENTS_LASTGOOD, C.CACHE_KEYS.INGREDIENTS_LASTGOOD_AT, '[api/ingredients]')
+      return serveLastGood(res, C.CACHE_KEYS.INGREDIENTS_LASTGOOD, C.CACHE_KEYS.INGREDIENTS_LASTGOOD_AT, '[api/ingredients]', project)
         .then(function (served) {
           if (served) {
             Promise.resolve().then(refreshIngredientsInBackground).catch(function (err) {
@@ -841,7 +890,7 @@ function servePublicIngredients(req, res) {
             });
             return;
           }
-          return serveIngredientsFromSnapshotOrZoho(res);
+          return serveIngredientsFromSnapshotOrZoho(res, project);
         });
     })
     .catch(function (err) {
@@ -850,7 +899,7 @@ function servePublicIngredients(req, res) {
     });
 }
 
-function serveIngredientsFromSnapshotOrZoho(res) {
+function serveIngredientsFromSnapshotOrZoho(res, project) {
   return Promise.resolve().then(function () {
       // Try static snapshot as last resort before hitting Zoho
       var snapIngData = null;
@@ -867,7 +916,7 @@ function serveIngredientsFromSnapshotOrZoho(res) {
       if (snapIngData && snapIngData.length > 0) {
         log.info('[api/ingredients] Snapshot fallback hit (' + snapIngData.length + ' items)');
         cache.set(INGREDIENTS_CACHE_KEY, snapIngData, INGREDIENTS_CACHE_TTL);
-        res.json({ source: 'snapshot', items: snapIngData });
+        res.json({ source: 'snapshot', items: applyProject(project, snapIngData) });
         Promise.resolve().then(refreshIngredientsInBackground).catch(function (err) {
           log.warn('[api/ingredients] Background snapshot→Zoho refresh failed: ' + err.message);
         });
@@ -877,11 +926,12 @@ function serveIngredientsFromSnapshotOrZoho(res) {
       log.info('[api/ingredients] Cache miss — fetching from Zoho Inventory');
       return doRefreshIngredients()
         .then(function (enriched) {
-          return ledger.overlayStock(enriched).then(function (overlaid) {
+          var shownFresh = applyProject(project, enriched);
+          return ledger.overlayStock(shownFresh).then(function (overlaid) {
             res.json({ source: 'zoho', items: overlaid });
           }).catch(function (err) {
             log.error('[api/ingredients] overlayStock failed: ' + err.message);
-            res.json({ source: 'zoho', items: enriched });
+            res.json({ source: 'zoho', items: shownFresh });
           });
         });
     });
