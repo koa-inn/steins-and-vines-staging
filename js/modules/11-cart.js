@@ -191,7 +191,7 @@ function setReservationQty(product, qty) {
       stock: effectiveStock,
       time: product.time || '',
       qty: qty,
-      item_type: product._item_type || 'kit',
+      item_type: product._item_type || product.item_type || 'kit',
       sku: product.sku || '',
       unit: product.unit || '',
       tax_percentage: parseFloat(product.tax_percentage) || 0,

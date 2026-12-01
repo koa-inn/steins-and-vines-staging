@@ -17,6 +17,13 @@ if (typeof orderLimitQtyAllowed === 'undefined' && typeof require === 'function'
   var orderLimitIsLooseWeight = _olc.orderLimitIsLooseWeight;
 }
 
+// Phase 102 D-05: a cart line's type. Real lines carry item_type (11-cart.js);
+// _item_type is the legacy fallback. Only 'kit' lines are promo-eligible, the
+// same rule as the Maker's Fee kit count and the server (take-home
+// 'kit-purchase', ingredient and service lines are never discounted).
+function checkoutLineType(i) { return (i && (i.item_type || i._item_type)) || 'kit'; }
+function isPromoEligibleLine(i) { return checkoutLineType(i) === 'kit'; }
+
 // Phase 102 D-03: first cart line /api/checkout would reject (qty over the
 // limit, or a fractional count line), or null when every line is fine. Run
 // before the card is charged so an honest customer is never charged then voided.
@@ -487,6 +494,13 @@ function renderPromoWidget(container) {
     : 'ferment';
   if (cartKey === 'ingredient') return;
 
+  // D-05: no promo box when nothing being checked out can take the discount
+  var _promoCartKey = getActiveCheckoutCart();
+  var _promoItems = _isDualCart ? getReservation(FERMENT_CART_KEY)
+    : (_promoCartKey ? getReservation(_promoCartKey) : getAllCartItems());
+  if (_promoItems.length === 0 && _promoCartKey && !_isDualCart) _promoItems = getAllCartItems();
+  if (!_promoItems.some(isPromoEligibleLine)) return;
+
   var row = document.createElement('div');
   row.className = 'promo-code-row';
   row.id = 'promo-code-row';
@@ -659,7 +673,7 @@ function renderReservationItems() {
     tdName.appendChild(nameSpan);
     // Apply promo discount to kits at render time (NOT persisted to localStorage)
     var effectiveDiscount = parseFloat(item.discount) || 0;
-    if (_promoApplied && item._item_type !== 'ingredient' && item._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(item)) {
       effectiveDiscount = _promoApplied.discountPct;
     }
     if (effectiveDiscount > 0) {
@@ -918,7 +932,7 @@ function renderReservationItems() {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     // Apply promo discount to kit items at render time
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100); sub += p * (i.qty || 1);
@@ -929,7 +943,7 @@ function renderReservationItems() {
   items.forEach(function (i) {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100);
@@ -1000,14 +1014,14 @@ function renderReservationItems() {
   if (_promoApplied) {
     var savingsTotal = 0;
     items.forEach(function (i) {
-      if (i._item_type !== 'ingredient' && i._item_type !== 'service') {
+      if (isPromoEligibleLine(i)) {
         var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
         savingsTotal += p * (i.qty || 1) * (_promoApplied.discountPct / 100);
       }
     });
     // Also include Maker's Fee + Materials Fee savings if loaded
     var kitQtyForSavings = items.reduce(function (sum, i) {
-      return (i._item_type !== 'ingredient' && i._item_type !== 'service') ? sum + (parseFloat(i.qty) || 1) : sum;
+      return (isPromoEligibleLine(i)) ? sum + (parseFloat(i.qty) || 1) : sum;
     }, 0);
     if (_makersFeeItem && _makersFeeItem.rate) {
       savingsTotal += parseFloat(_makersFeeItem.rate) * kitQtyForSavings * (_promoApplied.discountPct / 100);
@@ -1466,7 +1480,7 @@ function renderCheckoutIngredientSection() {
   fermentItems.forEach(function (i) {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100);
@@ -1526,7 +1540,7 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
     return items.map(function (i) {
       var discountVal = i.discount || 0;
       // Apply promo discount to kit items at submission time (not ingredient/service)
-      if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') {
+      if (_promoApplied && isPromoEligibleLine(i)) {
         discountVal = _promoApplied.discountPct;
       }
       return {
@@ -1782,7 +1796,7 @@ function updateDualCartTotalSummary() {
   fermentItems.forEach(function (i) {
     var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
     var d = parseFloat(i.discount) || 0;
-    if (_promoApplied && i._item_type !== 'ingredient' && i._item_type !== 'service') {
+    if (_promoApplied && isPromoEligibleLine(i)) {
       d = _promoApplied.discountPct;
     }
     if (d > 0) p *= (1 - d / 100);
@@ -1950,7 +1964,7 @@ function setupReservationForm() {
         var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
         var d = parseFloat(i.discount) || 0;
         // Apply promo discount to kit items in charge calculation
-        if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') {
+        if (_promoApplied && isPromoEligibleLine(i)) {
           d = _promoApplied.discountPct;
         }
         if (d > 0) p *= (1 - d / 100);
@@ -2097,8 +2111,8 @@ function setupReservationForm() {
     }
     sub.disabled = true; sub.textContent = 'Processing...';
 
-    var orderTot = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); orderTot += p * (i.qty || 1); });
-    var tax = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); tax += p * (i.qty || 1) * ((parseFloat(i.tax_percentage) || 0) / 100); });
+    var orderTot = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && isPromoEligibleLine(i)) { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); orderTot += p * (i.qty || 1); });
+    var tax = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && isPromoEligibleLine(i)) { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); tax += p * (i.qty || 1) * ((parseFloat(i.tax_percentage) || 0) / 100); });
     if (_makersFeeItem && (parseFloat(_makersFeeItem.tax_percentage) || 0) > 0) {
       var _scMfRateBase = parseFloat(_makersFeeItem.rate) || 45;
       // Apply promo discount to Maker's Fee in single-cart charge calculation
@@ -2177,7 +2191,7 @@ function setupReservationForm() {
             var lines = items.map(function (i) {
               var lineDiscount = i.discount || 0;
               // Apply promo discount to kit items at submission time
-              if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') {
+              if (_promoApplied && isPromoEligibleLine(i)) {
                 lineDiscount = _promoApplied.discountPct;
               }
               return { name: i.name, quantity: i.qty || 1, rate: parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0, item_id: i.zoho_item_id, discount: lineDiscount };
@@ -2328,6 +2342,8 @@ if (typeof module !== 'undefined' && module.exports) {
     setupBeerWaitlistFormForTest: setupBeerWaitlistForm,
     // Test-only: wire the checkout form submit handler against the current DOM
     setupReservationFormForTest: setupReservationForm,
-    findLineOverLimit: findLineOverLimit
+    findLineOverLimit: findLineOverLimit,
+    checkoutLineType: checkoutLineType,
+    isPromoEligibleLine: isPromoEligibleLine
   };
 }
