@@ -182,18 +182,11 @@ router.post('/api/checkout', async function (req, res) {
       // Void any already-charged Helcim payment before rejecting
       if (body.payment_token && helcimLib.isEnabled()) {
         log.error('[checkout] Voiding txn=' + body.payment_token + ' after reCAPTCHA rejection');
-        helcimLib.voidTransaction(body.payment_token).catch(function (vErr) {
-          log.error('[checkout] Void after reCAPTCHA rejection failed: ' + vErr.message);
-          captureExceptionSafe(vErr, {
-            level: 'error',
-            tags: { reqId: req.id, txnId: body.payment_token, phase: 'void_recaptcha_reject' }
-          });
-          mailer.sendVoidFailureAlert({
-            txnId: body.payment_token,
-            amount: 0,
-            error: 'reCAPTCHA rejected (score=' + (captcha.score || 0) + ') — void failed: ' + vErr.message,
-            timestamp: new Date().toISOString()
-          }).catch(function () {});
+        moneyPath.voidIfOwned(helcimLib, body.payment_token, body.invoice_number, {
+          mailer: mailer,
+          reqId: req.id,
+          phase: 'void_recaptcha_reject',
+          reason: 'reCAPTCHA rejected (score=' + (captcha.score || 0) + ')'
         });
       }
       return res.status(400).json({ error: 'Request could not be verified. Please try again.' });
@@ -943,6 +936,36 @@ async function processCheckout(body, idempotencyKey, res, zohoOffline, reqId) {
   // void the already-charged transaction before rejecting, preventing ghost charges.
   // If Zoho order creation fails after validation, voidTransaction() handles recovery.
   async function chargeAndProceed() {
+    // D-08 ownership gate: the effective payment id (payment_token or the
+    // client-named transaction_id) must not carry a reference that differs from
+    // this request's invoice_number. Foreign -> 409 with no void and no Zoho call.
+    var gateTxnId = (typeof body.payment_token === 'string' && body.payment_token) ||
+      (typeof body.transaction_id === 'string' && body.transaction_id) || '';
+    if (gateTxnId && typeof helcimLib.getCardTransactionById === 'function') {
+      var gateReadback = null;
+      var gateOk = false;
+      try {
+        gateReadback = await helcimLib.getCardTransactionById(gateTxnId);
+        gateOk = true;
+      } catch (gateErr) {
+        log.warn('[checkout] Ownership readback failed for txn=' + gateTxnId + ': ' + gateErr.message);
+      }
+      if (gateOk) {
+        var gateCls = moneyPath.classifyTxnOwnership(gateReadback, body.invoice_number);
+        log.info('[checkout] payment ownership=' + gateCls + ' txn=' + gateTxnId);
+        if (gateCls === 'foreign') {
+          log.error('[checkout] Payment reference mismatch — refusing txn=' + gateTxnId + ' (no order, no void)');
+          eventLog.logEvent('checkout.payment_reference_mismatch', { cartKey: body.cart_key || '' });
+          await moneyPath.alertForeignTxnOnce(cache, mailer, {
+            txnId: gateTxnId,
+            amount: (gateReadback && gateReadback.amount) || 0,
+            error: 'Checkout refused (no order, no void): payment reference does not match this checkout. Check Helcim.',
+            timestamp: new Date().toISOString()
+          });
+          return res.status(409).json({ error: 'Payment could not be verified for this order. Please contact us.' });
+        }
+      }
+    }
     if (!body.payment_token) {
       // No payment — offline booking or unpaid reservation
       return checkTransactionIdAndProceed();
