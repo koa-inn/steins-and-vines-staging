@@ -17,6 +17,9 @@
 - 📝 **v4.8 BrewPad Bookkeeping & Inventory Integrity** — Phases 62-66 (planned)
 - 📝 **v4.9 Sheets → Postgres (Full Transition)** — Phases 82-88 (planned)
 - 📝 **v5.0 BrewPad Dashboard v2** — Phases 94-99 (planned)
+- 📝 **Phase 102 (standalone)** — live data exposure and checkout money fixes (added 2026-12-01)
+- 📝 **v5.1 Beer Operations** — Phases 103-105 (proposed 2026-12-01, from the beer batch process audit)
+- 📝 **v5.2 Home-brew Shop & Recipe Builder** — Phases 106-109 (proposed 2026-12-01, from the ingredient/equipment audit)
 
 ## Phases
 
@@ -1495,6 +1498,154 @@ Plans:
 
 **Wave 13** (owner)
 - [x] 101-15-PLAN.md — Owner-approved middleware-first production release, tag, D-18 soak start
+### Phase 102: Live data exposure and checkout money fixes
+
+**Goal:** Close the two live exposures and the online-checkout money bugs found in the 2026-11-28 audits. Small, independent fixes; regression test first, one commit each.
+**Requirements**: TBD
+**Depends on:** Phase 101 (independent of 103-109)
+**Source:** `.planning/research/ingredient-equipment-sales-and-recipe-builder-audit-2026-11-28.md` (Live exposures, O1, O5, O7-O9, O15)
+
+**Scope (from the audit, to be refined in planning):**
+- Public `GET /api/ingredients` returns only the fields the site uses: no `purchase_rate`, `vendor_name`, `reorder_level` or account names (staff `include_internal` feed keeps cost for BrewPad).
+- `GET /api/kiosk/recipe-quote` requires a kiosk or staff credential.
+- Online checkout no longer charges a card and then voids it for quantities over 100 (audit O1); pre-packed gram items are not treated as loose weight (O5).
+- FIRSTBATCH promo cannot discount ingredients (O8); milling is charged on the ingredient order (O7); ingredient-only orders stop the failing `/api/bookings` call (O9).
+- Existing todo `checkout-reject-with-void-no-ownership-check.md` (checkout can void a payment it does not own).
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 102 to break down)
+
+### Phase 103: Beer batch quick fixes
+
+**Goal:** The seven small fixes from the beer audit that remove daily friction at the sale, activation and packaging, without changing the data model much.
+**Requirements**: TBD
+**Depends on:** Phase 102 not required; independent
+**Source:** `.planning/research/beer-batch-process-audit-2026-11-28.md` (S1-S5, B2, F1, P1, P2, P4, P5)
+
+**Scope (from the audit, to be refined in planning):**
+- Save customer email and phone on every kiosk batch; require a customer for in-store beer (S1-S3).
+- Show the batch number on the kiosk receipt; surface failed batch creates in BrewPad instead of dropping them (S4, S5).
+- Pre-fill the recipe's schedule at activation (B2).
+- Refresh the batch list after the packaging tick; warn when other tasks are still open (P4, P5).
+- Ask for the new vessel on every transfer, including from the batch detail pane (F1).
+- Let BrewPad set the packaging date; canning invite wording and link (P1, P2).
+- (Beer tag redesign moves to Phase 104 with the brew sheet.)
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 103 to break down)
+
+### Phase 104: Brew record, brew sheet and beer tags
+
+**Goal:** Model the shop's real working unit: one weekly brew that owns several batches, possibly of different recipes. Needs the owner's answer on how one brew splits (one base wort vs separate mashes) before planning.
+**Requirements**: TBD
+**Depends on:** Phase 103
+**Source:** `.planning/research/beer-batch-process-audit-2026-11-28.md` (B1-B5, F3; open questions 1-3)
+
+**Scope (from the audit, to be refined in planning):**
+- A Brew record (date, wort volume, original gravity) that groups batches; pick pending batches into a brew and activate them together with vessels assigned.
+- One printable brew sheet: combined grain bill and weigh list, then per-batch hops and yeast. Build the weigh-list component so Phase 106 can reuse it as the online-order pick list.
+- Enter OG and volume once and apply them to every batch in the brew.
+- A beer tag (no wine agreement; recipe, unit X of N, brew date, hop additions) and print-all-tags for a brew (B5).
+- Decide the QR behaviour: keep the working link or require a staff login (F3).
+- Decide whether ingredients come off stock at the sale or at the brew (B4).
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 104 to break down)
+
+### Phase 105: Packaging and pickup tracking
+
+**Goal:** Track a batch past "complete": what was packaged, when it is ready, and when it left the shop.
+**Requirements**: TBD
+**Depends on:** Phase 103; Phase 104 recommended
+**Source:** `.planning/research/beer-batch-process-audit-2026-11-28.md` (P1-P8)
+
+**Scope (from the audit, to be refined in planning):**
+- Packaging record: date, package type, count, litres; link the canning bundle sale to the batch (P6).
+- "Ready for pickup" and "Picked up" states with a pickup shelf list (P7).
+- Automatic ready-to-package email with the booking link; save the Cal.com booking to the batch (P2, P3). Build the ready notice so Phase 106 can reuse it for online orders.
+- Extend v2 "Needs attention": waiting for a brew, ready with no email, booked not packaged, packaged not collected, failed batch creates.
+- Zoho invoice batch status updated on completion by task (P8, verify the id-vs-number inference first).
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 105 to break down)
+
+### Phase 106: Online order fulfilment and honest stock
+
+**Goal:** Make online ingredient and equipment orders fulfillable and truthful about stock. Needed with or without the recipe builder.
+**Requirements**: TBD
+**Depends on:** Phase 102; reuses weigh list (104) and ready notice (105) if built first
+**Source:** `.planning/research/ingredient-equipment-sales-and-recipe-builder-audit-2026-11-28.md` (O2-O4, O10-O14, O16)
+
+**Scope (from the audit, to be refined in planning):**
+- Stock check when an order is placed (O2).
+- Show low and out-of-stock items honestly instead of hiding them; stop rounding stock down to whole kilograms (O3, O4).
+- Pick list with weights and units, grouped by recipe when the order came from one; quantities and units correct in emails and the admin view (O10, O11).
+- "Ready for pickup" email; paid online orders visible on the kiosk; ingredient wording in the confirmation (O11, O12).
+- "Request an item" messages reach staff (O13).
+- Catalogue hygiene: one hops page (O14), kiosk categories from Type/Subcategory, weighed-item entry on the kiosk without a browser prompt.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 106 to break down)
+
+### Phase 107: Ingredient brewing specs and calculated recipe figures
+
+**Goal:** Record the brewing data that gravity, bitterness, colour and alcohol calculations need, and use it for the shop's own recipes first.
+**Requirements**: TBD
+**Depends on:** none (data entry can start any time)
+**Source:** `.planning/research/ingredient-equipment-sales-and-recipe-builder-audit-2026-11-28.md` (R1, R2)
+
+**Scope (from the audit, to be refined in planning):**
+- Postgres spec table keyed by Zoho item id: role, extract potential, colour, attenuation, pack weight in grams; edited in BrewPad. Hop alpha acid already exists as a Zoho custom field.
+- Owner data entry for about 30 grains plus yeasts (can start now in a spreadsheet and be imported).
+- A pure ES5 brewing-maths module (OG, FG, ABV, IBU Tinseth, SRM Morey), unit-tested, usable by BrewPad and by the public builder.
+- Recipe lines gain role and hop timing/use (R2).
+- BrewPad calculates ABV, IBU and colour for shop recipes instead of hand entry.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 107 to break down)
+
+### Phase 108: Customer recipe builder
+
+**Goal:** A public page where a customer builds a beer recipe from scratch from the shop's ingredients, sees live estimates and price, and buys the ingredients for home brewing (pay online, pick up). **Supersedes** the earlier out-of-scope entries in `PROJECT.md` ("Customer-facing recipe builder", "Online checkout for recipe products") by owner decision 2026-11-28; update `PROJECT.md` when this phase is planned.
+**Requirements**: TBD
+**Depends on:** Phases 102, 106 and 107
+**Source:** `.planning/research/ingredient-equipment-sales-and-recipe-builder-audit-2026-11-28.md` (Recommended design; R3-R8)
+
+**Scope (from the audit, to be refined in planning):**
+- Batch size and efficiency; grain by weight (10 g steps); hops by grams needed with addition time and use, rounded up to whole retail packs with the leftover shown; yeast and additions by pack.
+- Live estimates (gravity, alcohol, bitterness, colour) against the chosen style's ranges, computed in the browser from a slim cached feed; no Zoho calls.
+- Price is the plain sum of catalogue lines plus optional milling; "Add all to cart" emits ordinary ingredient lines into the existing cart and checkout. No locked prices, no public use of the kiosk modified-ingredients pricing (R8).
+- Save or share by link (recipe encoded in the link; no accounts, no personal data stored).
+- Printable brew sheet.
+- Not in scope: in-store booking from the builder, server-saved recipes, equipment suggestions.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 108 to break down)
+
+### Phase 109: Recipe catalogue and Brew this at home
+
+**Goal:** Turn the existing public recipe cards into a browsable catalogue that leads into the builder.
+**Requirements**: TBD
+**Depends on:** Phases 107 and 108
+**Source:** `.planning/research/ingredient-equipment-sales-and-recipe-builder-audit-2026-11-28.md` (Recipe catalogue; open question 1)
+
+**Scope (from the audit, to be refined in planning):**
+- Style filter and sort; ABV, IBU and colour on the cards (calculated in Phase 107).
+- Per-recipe "publish formula" flag (owner decides which ingredient lists are public); "Brew this at home" opens a published recipe in the builder.
+- Take-home (ingredients-only) price on the card.
+- Handle recipes that use internal-only or bulk items (R3, R4).
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 109 to break down)
+
 ---
 
 ### Phase 46: Auth Re-Architecture (CRITICAL — split from Phase 45)
