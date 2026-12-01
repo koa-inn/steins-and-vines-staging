@@ -8,6 +8,42 @@ try {
   if (_savedMilledKeys) _milledItemKeys = JSON.parse(_savedMilledKeys);
 } catch (e) {}
 
+// Test-only: js/lib/order-limits.js is concatenated ahead of this module in the
+// browser bundle (inert there — the functions are already defined).
+if (typeof orderLimitQtyAllowed === 'undefined' && typeof require === 'function') {
+  var _olc = require('../lib/order-limits.js');
+  var orderLimitQtyAllowed = _olc.orderLimitQtyAllowed;
+  var orderLimitMaxQty = _olc.orderLimitMaxQty;
+  var orderLimitIsLooseWeight = _olc.orderLimitIsLooseWeight;
+}
+
+// Phase 102 D-03: first cart line /api/checkout would reject (qty over the
+// limit, or a fractional count line), or null when every line is fine. Run
+// before the card is charged so an honest customer is never charged then voided.
+function lineLimitStock(item) {
+  var t = item.item_type || item._item_type || 'kit';
+  return (t === 'ingredient' || t === 'service') ? parseFloat(item.stock) : undefined;
+}
+
+// Quantity cap for a checkout table row: the cart's getLineQtyLimit (11-cart.js),
+// falling back to getEffectiveMax where the cart module is not loaded.
+function checkoutLineLimit(item) {
+  return (typeof getLineQtyLimit === 'function') ? getLineQtyLimit(item) : getEffectiveMax(item);
+}
+
+function findLineOverLimit(items) {
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    if (!orderLimitQtyAllowed(parseFloat(it.qty), it.unit, lineLimitStock(it), it.max_order_qty)) return it;
+  }
+  return null;
+}
+
+function showLineOverLimitToast(item) {
+  var limit = orderLimitMaxQty(item.unit, lineLimitStock(item), item.max_order_qty);
+  showToast('Please change the quantity of ' + (item.name || 'an item') + ' (limit ' + limit + ') before paying.', 'error');
+}
+
 function saveMilledKeys() {
   try {
     var keys = Object.keys(_milledItemKeys);
@@ -709,8 +745,8 @@ function renderReservationItems() {
     // Qty controls
     var tdQty = document.createElement('td');
     tdQty.setAttribute('data-label', 'Qty');
-    var itemIsWeighted = isWeightUnit(item.unit);
-    var itemMax = getEffectiveMax(item);
+    var itemIsWeighted = orderLimitIsLooseWeight(item.unit);
+    var itemMax = checkoutLineLimit(item);
     var unitLower = (item.unit || '').toLowerCase();
     var isKgUnit = unitLower === 'kg' || unitLower.indexOf('kg') !== -1;
     var qtyStep = itemIsWeighted ? (isKgUnit ? 0.01 : 1) : 1;
@@ -1211,14 +1247,14 @@ function renderCheckoutIngredientSection() {
     var tdPrice = document.createElement('td');
     tdPrice.setAttribute('data-label', 'Price');
     tdPrice.style.textAlign = 'right';
-    var isWeightedPrice = item.unit && (item.unit.toLowerCase() === 'kg' || item.unit.toLowerCase() === 'g');
+    var isWeightedPrice = item.unit && orderLimitIsLooseWeight(item.unit);
     tdPrice.textContent = formatCurrency(price) + (isWeightedPrice ? '/' + item.unit.toLowerCase() : '');
 
-    var isWeightedQty = isWeightUnit(item.unit);
+    var isWeightedQty = orderLimitIsLooseWeight(item.unit);
     var unitLowerIng = (item.unit || '').toLowerCase();
     var isKgIng = unitLowerIng === 'kg' || unitLowerIng.indexOf('kg') !== -1;
     var qtyStepIng = isWeightedQty ? (isKgIng ? (parseFloat(item.step) || 0.01) : 1) : 1;
-    var itemMaxIng = getEffectiveMax(item);
+    var itemMaxIng = checkoutLineLimit(item);
 
     var applyIngQtyChange = (function (itm, step, isWt, isKg) {
       return function (newQty) {
@@ -1902,6 +1938,13 @@ function setupReservationForm() {
       // Calculate combined charge for both carts (subtotal + tax)
       var _dualFermentItems = getReservation(FERMENT_CART_KEY);
       var _dualIngredientItems = getReservation(INGREDIENT_CART_KEY);
+      var _dualOver = findLineOverLimit(_dualFermentItems.concat(_dualIngredientItems));
+      if (_dualOver && !_helcimTransactionId) { // never block after the card is charged
+        showLineOverLimitToast(_dualOver);
+        _checkoutSubmitting = false;
+        if (_dualSub) { _dualSub.disabled = false; _dualSub.textContent = _dualOriginalText; }
+        return;
+      }
       var _dualCharge = 0;
       _dualFermentItems.forEach(function (i) {
         var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0;
@@ -2046,6 +2089,12 @@ function setupReservationForm() {
 
     var sub = f.querySelector('button[type="submit"]');
     var originalBtnText = sub.textContent;
+    var _overItem = findLineOverLimit(items);
+    if (_overItem && !_helcimTransactionId) { // never block after the card is charged
+      showLineOverLimitToast(_overItem);
+      _checkoutSubmitting = false;
+      return;
+    }
     sub.disabled = true; sub.textContent = 'Processing...';
 
     var orderTot = 0; items.forEach(function (i) { var p = parseFloat(String(i.price || '0').replace(/[^0-9.]/g, '')) || 0; var d = parseFloat(i.discount) || 0; if (_promoApplied && (i._item_type || 'kit') !== 'ingredient' && (i._item_type || 'kit') !== 'service') { d = _promoApplied.discountPct; } if (d > 0) p *= (1 - d / 100); orderTot += p * (i.qty || 1); });
@@ -2276,6 +2325,9 @@ if (typeof module !== 'undefined' && module.exports) {
     generateIdempotencyKey: generateIdempotencyKey,
     clearPaymentCooldown: clearPaymentCooldown,
     // Test-only: call setupBeerWaitlistForm() against whatever DOM is present
-    setupBeerWaitlistFormForTest: setupBeerWaitlistForm
+    setupBeerWaitlistFormForTest: setupBeerWaitlistForm,
+    // Test-only: wire the checkout form submit handler against the current DOM
+    setupReservationFormForTest: setupReservationForm,
+    findLineOverLimit: findLineOverLimit
   };
 }

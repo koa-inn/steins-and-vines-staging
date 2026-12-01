@@ -1616,7 +1616,7 @@ function updateHopsCartFab() {
   var items = (typeof getAllCartItems === 'function') ? getAllCartItems() : [];
   var count = 0;
   items.forEach(function (item) {
-    count += (typeof isWeightUnit === 'function' && isWeightUnit(item.unit)) ? 1 : (parseFloat(item.qty) || 1);
+    count += (typeof isLooseWeightUnit === 'function' && isLooseWeightUnit(item.unit)) ? 1 : (parseFloat(item.qty) || 1);
   });
   if (count === 0) {
     fab.classList.add('hidden');

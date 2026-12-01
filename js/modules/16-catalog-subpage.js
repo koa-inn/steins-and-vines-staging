@@ -413,7 +413,7 @@ function buildDetailPanel(item) {
 
   // Stock count — hide for weight items
   var stockVal = parseInt(item.stock, 10) || 0;
-  var panelIsWeight = typeof isWeightUnit === 'function' && isWeightUnit(item.unit);
+  var panelIsWeight = typeof isLooseWeightUnit === 'function' && isLooseWeightUnit(item.unit);
   if (!panelIsWeight) {
     var stockInfo = document.createElement('p');
     stockInfo.className = 'subpage-detail-stock';
@@ -523,7 +523,7 @@ function toggleMobileAccordion(card, item) {
     accordion.appendChild(descEl);
   }
 
-  var accIsWeight = typeof isWeightUnit === 'function' && isWeightUnit(item.unit);
+  var accIsWeight = typeof isLooseWeightUnit === 'function' && isLooseWeightUnit(item.unit);
   if (!accIsWeight) {
     var stockVal = parseInt(item.stock, 10) || 0;
     var stockInfo = document.createElement('p');
@@ -548,7 +548,7 @@ function buildItemCard(item) {
   card.className = 'product-card subpage-card';
   if (item.sku) { card.setAttribute('data-sku', item.sku); }
   var _cardStockVal = parseInt(item.stock, 10) || 0;
-  var _cardIsWeight = typeof isWeightUnit === 'function' && isWeightUnit(item.unit);
+  var _cardIsWeight = typeof isLooseWeightUnit === 'function' && isLooseWeightUnit(item.unit);
   if (_cardStockVal <= 0 && !_cardIsWeight) { card.classList.add('out-of-stock'); }
 
   // Product name — T-21-01: use textContent, never innerHTML for product data
@@ -572,7 +572,7 @@ function buildItemCard(item) {
 
   // Stock badge — hide for weight items (stock less reliably accurate)
   var stockVal = parseInt(item.stock, 10) || 0;
-  var itemIsWeight = typeof isWeightUnit === 'function' && isWeightUnit(item.unit);
+  var itemIsWeight = typeof isLooseWeightUnit === 'function' && isLooseWeightUnit(item.unit);
   if (!itemIsWeight) {
     var badge = document.createElement('span');
     badge.className = 'stock-badge';
@@ -969,7 +969,7 @@ function updateSubpageCartFab() {
   var items = (typeof getAllCartItems === 'function') ? getAllCartItems() : [];
   var count = 0;
   items.forEach(function (item) {
-    count += (typeof isWeightUnit === 'function' && isWeightUnit(item.unit)) ? 1 : (parseFloat(item.qty) || 1);
+    count += (typeof isLooseWeightUnit === 'function' && isLooseWeightUnit(item.unit)) ? 1 : (parseFloat(item.qty) || 1);
   });
   if (count === 0) {
     fab.classList.add('hidden');
