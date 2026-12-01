@@ -157,21 +157,118 @@ function rejectWithVoid(res, body, status, errorMsg, deps) {
       status: status,
       reason: String(errorMsg).substring(0, 80)
     });
-    helcim.voidTransaction(token).catch(function (vErr) {
-      log.error('[money-path] Void after early reject failed for txn=' + token + ': ' + vErr.message);
+    voidIfOwned(helcim, token, body && body.invoice_number, {
+      mailer: mailer,
+      reqId: (deps && deps.reqId) || null,
+      phase: 'void_early_reject',
+      reason: 'Early validation reject (' + status + ': ' + errorMsg + ')'
+    });
+  }
+  return res.status(status).json({ error: errorMsg });
+}
+
+/** Server-minted web checkout reference bound at /api/payment/initialize (D-08). */
+var WEB_REF_RE = /^WEB-[0-9a-f]{16}$/;
+
+/**
+ * Classify whether a Helcim transaction (as read back) belongs to this checkout.
+ *   unverifiable - readback missing / not an object
+ *   legacy       - transaction carries no reference (pre-binding)
+ *   owned        - reference equals the request's well-formed WEB- reference
+ *   foreign      - any other reference
+ */
+function classifyTxnOwnership(readback, expectedRef) {
+  if (!readback || typeof readback !== 'object') return 'unverifiable';
+  if (!readback.invoiceNumber) return 'legacy';
+  if (typeof expectedRef === 'string' && WEB_REF_RE.test(expectedRef) &&
+      readback.invoiceNumber === expectedRef) {
+    return 'owned';
+  }
+  return 'foreign';
+}
+
+/**
+ * Send the foreign-transaction staff alert at most once per txn id per hour.
+ * If the dedupe lock is unavailable, send anyway (visibility over silence).
+ */
+function alertForeignTxnOnce(cacheLib, mailer, payload) {
+  var lock;
+  try {
+    lock = (cacheLib && typeof cacheLib.acquireLock === 'function')
+      ? Promise.resolve(cacheLib.acquireLock('checkout:foreign-txn-alert:' + payload.txnId, 3600))
+      : Promise.resolve(true);
+  } catch {
+    lock = Promise.resolve(true);
+  }
+  return lock.catch(function () { return true; }).then(function (acquired) {
+    if (!acquired) return null;
+    return Promise.resolve(mailer.sendVoidFailureAlert(payload)).catch(function () {});
+  });
+}
+
+/**
+ * Void a charged transaction only if it is ours (or carries no reference).
+ * A transaction whose reference differs from expectedRef is NOT voided; staff
+ * are alerted instead. A helcim without a readback function voids immediately.
+ *
+ * @param {object} helcim
+ * @param {string} token       - Helcim transaction id
+ * @param {string} expectedRef - request invoice_number
+ * @param {object} opts        - { mailer, reqId, phase, reason, cache }
+ * @returns {Promise<{voided:boolean, ownership:string}>}
+ */
+function voidIfOwned(helcim, token, expectedRef, opts) {
+  var o = opts || {};
+  var mailer = o.mailer || getMailer();
+  var phase = o.phase || 'void_early_reject';
+  var reason = o.reason || '';
+
+  function doVoid(ownership) {
+    var p;
+    try { p = Promise.resolve(helcim.voidTransaction(token)); } catch (e) { p = Promise.reject(e); }
+    p.catch(function (vErr) {
+      log.error('[money-path] Void failed for txn=' + token + ' (' + phase + '): ' + vErr.message);
       captureExceptionSafe(vErr, {
         level: 'error',
-        tags: { reqId: (deps && deps.reqId) || null, txnId: token, phase: 'void_early_reject' }
+        tags: { reqId: o.reqId || null, txnId: token, phase: phase }
       });
       mailer.sendVoidFailureAlert({
         txnId: token,
         amount: 0,
-        error: 'Early validation reject (' + status + ': ' + errorMsg + ') — void failed: ' + vErr.message,
+        error: reason + ' — void failed: ' + vErr.message,
         timestamp: new Date().toISOString()
       }).catch(function () {});
     });
+    return { voided: true, ownership: ownership };
   }
-  return res.status(status).json({ error: errorMsg });
+
+  if (typeof helcim.getCardTransactionById !== 'function') {
+    return Promise.resolve(doVoid('legacy'));
+  }
+
+  var readP;
+  try { readP = Promise.resolve(helcim.getCardTransactionById(token)); } catch (e) { readP = Promise.reject(e); }
+  return readP.then(function (readback) {
+    var cls = classifyTxnOwnership(readback, expectedRef);
+    if (cls !== 'foreign') return doVoid(cls);
+    log.error('[money-path] Refusing to void foreign txn=' + token + ' phase=' + phase);
+    eventLog.logEvent('checkout.void_refused_foreign_txn', { phase: phase, reason: String(reason).substring(0, 80) });
+    captureExceptionSafe(new Error('Void refused: payment reference mismatch'), {
+      level: 'warning',
+      tags: { reqId: o.reqId || null, txnId: token, phase: phase }
+    });
+    var cacheLib = o.cache;
+    if (!cacheLib) { try { cacheLib = require('./cache'); } catch { cacheLib = null; } }
+    return alertForeignTxnOnce(cacheLib, mailer, {
+      txnId: token,
+      amount: (readback && readback.amount) || 0,
+      error: 'Void refused and not voided: payment reference does not match this checkout (possible tampering). Check Helcim; no action was taken.',
+      timestamp: new Date().toISOString()
+    }).then(function () { return { voided: false, ownership: 'foreign' }; });
+  }, function (rbErr) {
+    log.warn('[money-path] Ownership readback failed for txn=' + token + ': ' + (rbErr && rbErr.message));
+    return doVoid('unverifiable');
+  });
 }
 
 /**
@@ -445,6 +542,10 @@ module.exports = {
   assertTxnNotReplayed: assertTxnNotReplayed,
   markTxnUsed: markTxnUsed,
   rejectWithVoid: rejectWithVoid,
+  WEB_REF_RE: WEB_REF_RE,
+  classifyTxnOwnership: classifyTxnOwnership,
+  voidIfOwned: voidIfOwned,
+  alertForeignTxnOnce: alertForeignTxnOnce,
   voidWithTimeout: voidWithTimeout,
   ensureOpenInvoiceForSalesOrder: ensureOpenInvoiceForSalesOrder,
   finalizeSalesOrderInvoiceAndApplyPayment: finalizeSalesOrderInvoiceAndApplyPayment

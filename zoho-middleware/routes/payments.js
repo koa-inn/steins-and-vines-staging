@@ -1,3 +1,4 @@
+var crypto = require('crypto');
 var express = require('express');
 var helcimLib = require('../lib/helcim');
 var log = require('../lib/logger');
@@ -20,9 +21,21 @@ function handlePaymentInitialize(req, res) {
   if (amount <= 0) {
     return res.status(400).json({ error: 'Invalid amount' });
   }
-  helcimLib.initializeCheckout(amount, 'CAD')
+  // Opt-in (D-08): bind a server-minted reference so /api/checkout can prove
+  // the payment belongs to the request before voiding or booking it.
+  var bind = !!(req.body && req.body.bind_reference === true);
+  var invoiceNumber = bind ? 'WEB-' + crypto.randomBytes(8).toString('hex') : null;
+  var initP = bind
+    ? helcimLib.initializeCheckout(amount, 'CAD', {
+      invoiceNumber: invoiceNumber,
+      lineItems: [{ description: 'Online order', quantity: 1, price: amount, total: amount }]
+    })
+    : helcimLib.initializeCheckout(amount, 'CAD');
+  initP
     .then(function (result) {
-      res.json({ checkoutToken: result.checkoutToken, secretToken: result.secretToken, depositAmount: amount });
+      var out = { checkoutToken: result.checkoutToken, secretToken: result.secretToken, depositAmount: amount };
+      if (bind) out.invoiceNumber = invoiceNumber;
+      res.json(out);
     })
     .catch(function (err) {
       log.error('[payment/initialize] Failed: ' + err.message);
