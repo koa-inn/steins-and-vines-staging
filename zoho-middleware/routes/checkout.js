@@ -10,6 +10,7 @@ var helpers = require('../lib/checkout-helpers');
 var moneyPath = require('../lib/money-path');
 var brewpadIntegration = require('../lib/brewpad-integration');
 var redact = require('../lib/redact');
+var orderLimits = require('../lib/order-limits');
 var closedOnRedisError = require('../lib/redis-guard').closedOnRedisError;
 var captureExceptionSafe = require('../lib/sentry-capture').captureExceptionSafe;
 
@@ -133,7 +134,7 @@ router.post('/api/checkout', async function (req, res) {
     // grain), so the floor must be > 0, not >= 1. Matches the kiosk POS guard
     // in pos.js. A `< 1` floor here charged the card then 400'd the order for
     // any sub-1kg line, orphaning the payment (no Zoho record, no void).
-    if (vQty <= 0 || vQty > 100) {
+    if (!orderLimits.isServerLineQtyValid(vQty)) {
       return rejectWithVoid(res, body, 400, 'Invalid quantity for item ' + v, req.id);
     }
     if (vRate < 0 || vRate > 10000) {
