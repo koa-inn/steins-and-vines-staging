@@ -73,6 +73,7 @@ var _paymentConfig = null;
 var _helcimTransactionId = null;
 var _helcimCheckoutToken = null;
 var _helcimSecretToken = null;
+var _helcimInvoiceNumber = null; // D-08: server-minted payment reference bound at initialize; never logged
 var _awaitingPaymentSubmit = false;
 var _checkoutSubmitting = false;
 var _paymentChargeInFlight = false;
@@ -86,6 +87,7 @@ window.addEventListener('pageshow', function (event) {
     _helcimTransactionId = null;
     _helcimCheckoutToken = null;
     _helcimSecretToken = null;
+    _helcimInvoiceNumber = null;
     _checkoutIdempotencyKey = null;
     _checkoutSubmitting = false;
     clearPaymentCooldown();
@@ -1595,7 +1597,8 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
         ready_estimate: getReadyEstimateForCheckout(),
         terms_accepted: getCheckoutConsent().terms_accepted,
         newsletter_opt_in: getCheckoutConsent().newsletter_opt_in,
-        idempotency_key: _checkoutIdempotencyKey
+        idempotency_key: _checkoutIdempotencyKey,
+        invoice_number: _helcimInvoiceNumber || undefined
       })
     }).then(function (r) { return r.json(); })
     .then(function (fR) {
@@ -1628,7 +1631,8 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
             cart_key: INGREDIENT_CART_KEY,
             terms_accepted: getCheckoutConsent().terms_accepted,
             newsletter_opt_in: false, // consent already sent with the ferment leg above
-            idempotency_key: _checkoutIdempotencyKey ? _checkoutIdempotencyKey + '-ing' : undefined
+            idempotency_key: _checkoutIdempotencyKey ? _checkoutIdempotencyKey + '-ing' : undefined,
+            invoice_number: _helcimInvoiceNumber || undefined
           })
         }).then(function (r) { return r.json(); });
       });
@@ -1897,6 +1901,7 @@ function setupReservationForm() {
         _helcimTransactionId = null;
         _helcimCheckoutToken = null;
         _helcimSecretToken = null;
+        _helcimInvoiceNumber = null;
         _awaitingPaymentSubmit = false;
         var sub2 = f.querySelector('button[type="submit"]');
         if (sub2) { sub2.disabled = false; sub2.textContent = 'Submit Payment'; }
@@ -2029,6 +2034,7 @@ function setupReservationForm() {
                 _helcimTransactionId = null;
                 _helcimCheckoutToken = null;
                 _helcimSecretToken = null;
+                _helcimInvoiceNumber = null;
                 _checkoutIdempotencyKey = null;
                 showDualCartConfirmation(results);
               },
@@ -2066,19 +2072,21 @@ function setupReservationForm() {
           fetch(mwForPay + '/api/payment/initialize', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ amount: _dualCharge })
+            body: JSON.stringify({ amount: _dualCharge, bind_reference: true })
           }).then(function (r) { return r.json(); }).then(function (cfg) {
             if (!cfg || !cfg.checkoutToken) {
               throw new Error(cfg && cfg.error ? cfg.error : 'Payment initialization failed');
             }
             _helcimCheckoutToken = cfg.checkoutToken;
             _helcimSecretToken = cfg.secretToken || '';
+            _helcimInvoiceNumber = (typeof cfg.invoiceNumber === 'string') ? cfg.invoiceNumber : null;
             if (_dualSub) _dualSub.textContent = 'Waiting for payment...';
             appendHelcimPayIframe(cfg.checkoutToken);
           }).catch(function () {
             _awaitingPaymentSubmit = false;
             _helcimCheckoutToken = null;
             _helcimSecretToken = null;
+            _helcimInvoiceNumber = null;
             showToast('Payment not available — please try again later.', 'error');
             _checkoutSubmitting = false; if (_dualSub) { _dualSub.disabled = false; _dualSub.textContent = _dualOriginalText; }
           });
@@ -2152,19 +2160,21 @@ function setupReservationForm() {
         fetch(mw + '/api/payment/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ amount: Math.round(charge * 100) / 100 })
+          body: JSON.stringify({ amount: Math.round(charge * 100) / 100, bind_reference: true })
         }).then(function (r) { return r.json(); }).then(function (cfg) {
           if (!cfg || !cfg.checkoutToken) {
             throw new Error(cfg && cfg.error ? cfg.error : 'Payment initialization failed');
           }
           _helcimCheckoutToken = cfg.checkoutToken;
           _helcimSecretToken = cfg.secretToken || '';
+          _helcimInvoiceNumber = (typeof cfg.invoiceNumber === 'string') ? cfg.invoiceNumber : null;
           sub.textContent = 'Waiting for payment...';
           appendHelcimPayIframe(cfg.checkoutToken);
         }).catch(function (initErr) {
           _awaitingPaymentSubmit = false;
           _helcimCheckoutToken = null;
           _helcimSecretToken = null;
+          _helcimInvoiceNumber = null;
           showToast('Payment not available — please try again later.', 'error');
           sub.disabled = false; sub.textContent = originalBtnText; _checkoutSubmitting = false;
         });
@@ -2215,7 +2225,8 @@ function setupReservationForm() {
                 ready_estimate: getReadyEstimateForCheckout(),
                 terms_accepted: getCheckoutConsent().terms_accepted,
                 newsletter_opt_in: getCheckoutConsent().newsletter_opt_in,
-                idempotency_key: _checkoutIdempotencyKey
+                idempotency_key: _checkoutIdempotencyKey,
+                invoice_number: _helcimInvoiceNumber || undefined
               })
             }).then(function (r) { return r.json(); });
           });
@@ -2233,6 +2244,7 @@ function setupReservationForm() {
         _helcimTransactionId = null;
         _helcimCheckoutToken = null;
         _helcimSecretToken = null;
+        _helcimInvoiceNumber = null;
         _checkoutIdempotencyKey = null;
 
         // Clear promo state after successful checkout (prevents stale state on back-navigation)
@@ -2335,7 +2347,7 @@ if (typeof module !== 'undefined' && module.exports) {
     _setPaymentChargeInFlightForTest: function (v) { _paymentChargeInFlight = v; },
     _setTransactionIdForTest: function (v) { _helcimTransactionId = v; },
     _setSecretTokenForTest: function (v) { _helcimSecretToken = v; },
-    _getPaymentStateForTest: function () { return { chargeInFlight: _paymentChargeInFlight, checkoutToken: _helcimCheckoutToken, secretToken: _helcimSecretToken, transactionId: _helcimTransactionId, idempotencyKey: _checkoutIdempotencyKey }; },
+    _getPaymentStateForTest: function () { return { chargeInFlight: _paymentChargeInFlight, checkoutToken: _helcimCheckoutToken, secretToken: _helcimSecretToken, transactionId: _helcimTransactionId, idempotencyKey: _checkoutIdempotencyKey, invoiceNumber: _helcimInvoiceNumber }; },
     _extractHelcimTransactionId: extractHelcimTransactionId,
     generateIdempotencyKey: generateIdempotencyKey,
     clearPaymentCooldown: clearPaymentCooldown,
