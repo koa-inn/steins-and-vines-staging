@@ -1556,11 +1556,6 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
   // Step 1: POST ferment cart
   var fermentLines = buildLines(fermentItems);
 
-  // Add milling if applicable
-  if (Object.keys(_milledItemKeys).length > 0 && _millingServiceItem && _millingServiceItem.item_id) {
-    fermentLines.push({ name: 'Milling Service', quantity: 1, rate: _millingServiceItem.rate, item_id: _millingServiceItem.item_id });
-  }
-
   // Get the selected timeslot (required for ferment order)
   var sel = document.querySelector('input[name="timeslot"]:checked');
   var slot = sel ? sel.value : '';
@@ -1613,6 +1608,10 @@ function submitDualCart(contactData, recaptchaToken, onDone, onError, transactio
       // Step 2: POST ingredient order (reuse same contact, no timeslot needed)
       // Fetch a fresh reCAPTCHA token — Google rejects reused tokens as "timeout-or-duplicate"
       var ingLines = buildLines(ingredientItems);
+      // D-06: milling is for ingredients (grain), so it is billed on the ingredient order
+      if (Object.keys(_milledItemKeys).length > 0 && _millingServiceItem && _millingServiceItem.item_id) {
+        ingLines.push({ name: 'Milling Service', quantity: 1, rate: _millingServiceItem.rate, item_id: _millingServiceItem.item_id });
+      }
       return new Promise(function (resolve) {
         getRecaptchaToken('checkout_ingredient', function (ingToken) { resolve(ingToken); });
       }).then(function (ingToken) {
@@ -2186,7 +2185,9 @@ function setupReservationForm() {
       pProm.then(function (pR) {
         return fetch(mw + '/api/contacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: document.getElementById('res-name').value, email: document.getElementById('res-email').value, phone: document.getElementById('res-phone').value }) }).then(function (r) { return r.json(); }).then(function (cD) {
           var slot = sel ? sel.value : 'In-store pickup'; var parts = slot.split(' ');
-          var bProm = (slot === 'Walk-in \u2014 Immediate') ? Promise.resolve({ booking_id: null, timeslot: slot }) : fetch(mw + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: parts[0], time: parts.slice(1).join(' '), customer: { name: document.getElementById('res-name').value, email: document.getElementById('res-email').value }, notes: items.map(function (i) { return i.name; }).join(', ') }) }).then(function (r) { return r.json(); });
+          // D-07: only kit orders with a chosen timeslot book; ingredient-only orders do not
+          var needsBooking = hasK && !!sel && slot !== 'Walk-in \u2014 Immediate';
+          var bProm = !needsBooking ? Promise.resolve({ booking_id: null, timeslot: slot }) : fetch(mw + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: parts[0], time: parts.slice(1).join(' '), customer: { name: document.getElementById('res-name').value, email: document.getElementById('res-email').value }, notes: items.map(function (i) { return i.name; }).join(', ') }) }).then(function (r) { return r.json(); });
           return bProm.then(function (bD) {
             var lines = items.map(function (i) {
               var lineDiscount = i.discount || 0;
@@ -2344,6 +2345,8 @@ if (typeof module !== 'undefined' && module.exports) {
     setupReservationFormForTest: setupReservationForm,
     findLineOverLimit: findLineOverLimit,
     checkoutLineType: checkoutLineType,
-    isPromoEligibleLine: isPromoEligibleLine
+    isPromoEligibleLine: isPromoEligibleLine,
+    submitDualCart: submitDualCart,
+    _setMillingForTest: function (keys, svc) { _milledItemKeys = keys; _millingServiceItem = svc; }
   };
 }
