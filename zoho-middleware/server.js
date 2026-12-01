@@ -852,6 +852,21 @@ function requirePiiApiKey(req, res, next) {
 PII_GET_ROUTES.forEach(function (p) { app.get(p, requirePiiApiKey); });
 
 // ---------------------------------------------------------------------------
+// Phase 102 D-02: GET routes that return non-public data but sit behind the
+// global GET exemption. recipe-quote exposes recipe formulas (item ids, qty,
+// rates); sale/status exposes Helcim transaction id + card type and costs one
+// Helcim API call per request. Kiosk (device token), staff (session) and the
+// legacy key may call them; kiosk-core.js already sends credentials on both.
+// ---------------------------------------------------------------------------
+var CREDENTIALED_GET_ROUTES = ['/api/kiosk/recipe-quote', '/api/kiosk/sale/status'];
+
+function requireCredentialedGet(req, res, next) {
+  return authTiers.requireTiers(['legacy', 'device', 'session'])(req, res, next);
+}
+
+CREDENTIALED_GET_ROUTES.forEach(function (p) { app.get(p, requireCredentialedGet); });
+
+// ---------------------------------------------------------------------------
 // Route modules
 // ---------------------------------------------------------------------------
 
