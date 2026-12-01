@@ -1511,10 +1511,10 @@ Plans:
 - Online checkout no longer charges a card and then voids it for quantities over 100 (audit O1); pre-packed gram items are not treated as loose weight (O5).
 - FIRSTBATCH promo cannot discount ingredients (O8); milling is charged on the ingredient order (O7); ingredient-only orders stop the failing `/api/bookings` call (O9).
 - Existing todo `checkout-reject-with-void-no-ownership-check.md` (checkout can void a payment it does not own).
-**Plans:** 8 plans (sequential, one per wave)
+**Plans:** 1/8 plans executed
 
 Plans:
-- [ ] 102-01-PLAN.md — D-01 public catalogue feeds return an allowlist of fields (no cost or supplier data)
+- [x] 102-01-PLAN.md — D-01 public catalogue feeds return an allowlist of fields (no cost or supplier data)
 - [ ] 102-02-PLAN.md — D-02 credentials required on kiosk recipe-quote and sale-status GETs; GET-route audit
 - [ ] 102-03-PLAN.md — D-08 checkout can only void or use a payment it owns (both id fields); alert dedupe
 - [ ] 102-04-PLAN.md — D-03, D-04 shared quantity limits; gram-unit items sold as whole packs
