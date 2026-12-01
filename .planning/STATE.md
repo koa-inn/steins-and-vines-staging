@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 milestone: v4.5
 milestone_name: Security & Money-Path Closeout
 status: executing
-stopped_at: Phase 99 complete, live on production (prod-20261113-1)
-last_updated: "2026-11-11T18:26:24.406Z"
-last_activity: 2026-11-13
+stopped_at: Phase 102 planned, ready to execute
+last_updated: "2026-12-01T18:02:14.074Z"
+last_activity: 2026-12-01 -- Phase 102 planning complete
 progress:
-  total_phases: 87
-  completed_phases: 42
-  total_plans: 377
-  completed_plans: 374
-  percent: 48
+  total_phases: 95
+  completed_phases: 43
+  total_plans: 385
+  completed_plans: 375
+  percent: 45
 ---
 
 # Project State
@@ -33,8 +33,8 @@ Phase 101 (kiosk-mixed-recipe-carts-and-full-tenders) — COMPLETE 2026-11-11 (1
 **Phase 101 LIVE on production 2026-11-11** (`280eae3e`, `prod-20261111-1`, Railway `78807aa2`; rollback target `bbca0f28`), with the six pre-prod review fixes. D-18 soak started 2026-11-11; see .planning/todos/pending/delete-legacy-recipe-sale-confirm.md. Owner confirmed on production 2026-11-11; first real mixed sale INV-000271 ($175.33, phone order, one invoice + one payment, batch SV-B-000254) verified.
 Also open: Phase 87 — 87-19 Task 3 (first real sale). 87-20 rollback RETIRED 2026-11-03 (verify 0 mismatches); drift-check false-positive fix pending (quick task)
 **Phase 94 COMPLETE 2026-10-27:** live on production `141901a7` (`prod-20261027-1`, Railway `896f6942`; rollback target `90dfb9c1`). B3 (215 typed) + B2 (40 completion dates) applied on staging + prod with owner OK; replay + verify 0 mismatches; D-13 PASS (57d/59d/175); verification passed 5/5; owner signed off. Staging batches now on Postgres (refreshed + flipped 2026-10-27). Open from Phase 94: code review CR-01 + WR-01..04 FIXED 2026-10-28 (6c296bcc..73970cfb), LIVE on prod 2026-10-28 (`3f64da2d`, `prod-20261028-1`, Railway `d8ffd7bd`; rollback `896f6942`); IN-01..05 open; replay CLI needs retry/longer timeout/resume (Apps Script ~14 s per batch); prod recipes lack `beer_category` (Phase 89 gap); batch list/detail age still now − start_date. body-parser patch `13805fe9` LIVE on prod in the same release (CI audit green).
-Status: Phase 99 complete, live on production and owner-confirmed (2026-11-13); next is the v5.0 milestone close-out. The follow-redirects audit fix (`07cc9272`) is live on production since 2026-11-28 (`prod-20261128-1`, Railway `5883a200`, rollback `82a1df0c`). CI "Tests": lint, audit, middleware, frontend and artifact-drift pass; only `test-e2e` is red (needs Cloudflare Access service-token secrets, see `.planning/todos/pending/ci-e2e-cloudflare-access-secrets.md`)
-Last activity: 2026-11-28 -- audit fix released to production (prod-20261128-1); Phase 99 live since 2026-11-13
+Status: Phase 102 planned (8 plans, sequential waves 1-8, plan check passed on iteration 2), ready to execute. Previous: Phase 99 complete, live on production and owner-confirmed (2026-11-13); next is the v5.0 milestone close-out. The follow-redirects audit fix (`07cc9272`) is live on production since 2026-11-28 (`prod-20261128-1`, Railway `5883a200`, rollback `82a1df0c`). CI "Tests": lint, audit, middleware, frontend and artifact-drift pass; only `test-e2e` is red (needs Cloudflare Access service-token secrets, see `.planning/todos/pending/ci-e2e-cloudflare-access-secrets.md`)
+Last activity: 2026-12-01 -- Phase 102 planning complete; Phases 102-109 added from the 2026-11-28 audits; audit fix released to production 2026-11-28 (prod-20261128-1)
 
 **2026-10-27 production cutover (shop open, owner present):**
 
