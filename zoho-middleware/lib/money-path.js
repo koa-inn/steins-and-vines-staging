@@ -202,6 +202,7 @@ function classifyTxnOwnership(readback, expectedRef) {
 /**
  * Send the foreign-transaction staff alert at most once per txn id per hour.
  * If the dedupe lock is unavailable, send anyway (visibility over silence).
+ * The returned promise never rejects.
  */
 function alertForeignTxnOnce(cacheLib, mailer, payload) {
   var lock;
@@ -215,6 +216,10 @@ function alertForeignTxnOnce(cacheLib, mailer, payload) {
   return lock.catch(function () { return true; }).then(function (acquired) {
     if (!acquired) return null;
     return Promise.resolve(mailer.sendVoidFailureAlert(payload)).catch(function () {});
+  }).catch(function (alertErr) {
+    // Never reject: callers answer the customer regardless of the alert (WR-06).
+    log.error('[money-path] Foreign-transaction alert failed for txn=' + payload.txnId + ': ' + (alertErr && alertErr.message));
+    return null;
   });
 }
 

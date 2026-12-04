@@ -270,3 +270,41 @@ describe('ownership cannot be verified (review CR-01)', function () {
     expect(zohoApi.zohoPost).toHaveBeenCalledWith('/invoices', expect.anything());
   });
 });
+
+// Review WR-06: the refusal must not wait on, or be lost to, the staff alert.
+describe('foreign refusal does not depend on the staff alert (review WR-06)', function () {
+  afterEach(function () {
+    mailer.sendVoidFailureAlert.mockReset();
+    mailer.sendVoidFailureAlert.mockResolvedValue();
+    helcimLib.isEnabled.mockReset();
+    helcimLib.isEnabled.mockReturnValue(true);
+  });
+
+  test('409 is sent while the alert email is still pending', async function () {
+    mailer.sendVoidFailureAlert.mockReturnValue(new Promise(function () {}));
+    helcimLib.getCardTransactionById.mockResolvedValue({ status: 'APPROVED', amount: 49.99, invoiceNumber: REF_OTHER });
+    var res = await request(app).post('/api/checkout')
+      .send(body({ payment_token: 'txn-victim', invoice_number: REF_OWN })).timeout(2000);
+    expect(res.status).toBe(409);
+    await flush();
+    expect(mailer.sendVoidFailureAlert).toHaveBeenCalledTimes(1);
+  });
+
+  test('409 is sent when the alert throws synchronously', async function () {
+    mailer.sendVoidFailureAlert.mockImplementation(function () { throw new Error('smtp exploded'); });
+    helcimLib.getCardTransactionById.mockResolvedValue({ status: 'APPROVED', amount: 49.99, invoiceNumber: REF_OTHER });
+    var res = await request(app).post('/api/checkout')
+      .send(body({ payment_token: 'txn-victim', invoice_number: REF_OWN })).timeout(2000);
+    expect(res.status).toBe(409);
+    expect(helcimLib.voidTransaction).not.toHaveBeenCalled();
+  });
+
+  test('an unexpected throw inside checkout processing answers 500 instead of hanging', async function () {
+    helcimLib.getCardTransactionById.mockResolvedValue({ status: 'APPROVED', amount: 49.99, invoiceNumber: REF_OWN });
+    helcimLib.isEnabled.mockImplementation(function () { throw new Error('unexpected'); });
+    var res = await request(app).post('/api/checkout')
+      .send(body({ payment_token: 'txn-own', invoice_number: REF_OWN })).timeout(2000);
+    expect(res.status).toBe(500);
+    expect(zohoApi.zohoPost).not.toHaveBeenCalled();
+  });
+});

@@ -178,10 +178,24 @@ router.post('/api/checkout', async function (req, res) {
         return res.status(409).json({ error: 'Checkout already in progress' });
       }
       // status === 'acquired' — proceed to checkout
-      processCheckout(body, idempotencyKey, res, zohoOffline, req.id);
+      processCheckout(body, idempotencyKey, res, zohoOffline, req.id).catch(onProcessCheckoutError);
       return;
     }
-    processCheckout(body, null, res, zohoOffline, req.id);
+    processCheckout(body, null, res, zohoOffline, req.id).catch(onProcessCheckoutError);
+  }
+
+  // processCheckout is not awaited; without this an unexpected throw inside it
+  // would leave the request unanswered (review WR-06). No void here: what was
+  // charged or booked by then is unknown, so staff look at it via Sentry.
+  function onProcessCheckoutError(err) {
+    log.error('[checkout] Unhandled error in processCheckout: ' + (err && err.message));
+    captureExceptionSafe(err, {
+      level: 'error',
+      tags: { reqId: req.id || null, txnId: (body && body.payment_token) || null, phase: 'process_checkout_unhandled' }
+    });
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Something went wrong placing your order. Please contact us before trying again.' });
+    }
   }
 
   try {
@@ -988,13 +1002,15 @@ async function processCheckout(body, idempotencyKey, res, zohoOffline, reqId) {
         if (gateCls === 'foreign') {
           log.error('[checkout] Payment reference mismatch — refusing txn=' + gateTxnId + ' (no order, no void)');
           eventLog.logEvent('checkout.payment_reference_mismatch', { cartKey: body.cart_key || '' });
-          await moneyPath.alertForeignTxnOnce(cache, mailer, {
+          // Answer first; the staff alert is fire-and-forget (review WR-06).
+          res.status(409).json({ error: 'Payment could not be verified for this order. Please contact us.' });
+          moneyPath.alertForeignTxnOnce(cache, mailer, {
             txnId: gateTxnId,
             amount: (gateReadback && gateReadback.amount) || 0,
             error: 'Checkout refused (no order, no void): payment reference does not match this checkout. Check Helcim.',
             timestamp: new Date().toISOString()
           });
-          return res.status(409).json({ error: 'Payment could not be verified for this order. Please contact us.' });
+          return;
         }
       }
     }

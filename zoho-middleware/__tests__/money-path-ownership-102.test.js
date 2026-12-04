@@ -157,6 +157,14 @@ describe('alertForeignTxnOnce', function () {
   });
 });
 
+describe('alertForeignTxnOnce never rejects (review WR-06)', function () {
+  test('resolves when the mailer throws synchronously', async function () {
+    var mailer = { sendVoidFailureAlert: jest.fn(function () { throw new Error('smtp exploded'); }) };
+    var cache = { acquireLock: jest.fn().mockResolvedValue(true) };
+    await expect(moneyPath.alertForeignTxnOnce(cache, mailer, { txnId: 't-sync' })).resolves.toBeNull();
+  });
+});
+
 describe('rejectWithVoid routes through voidIfOwned', function () {
   test('responds immediately; foreign reference is not voided', async function () {
     var res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
