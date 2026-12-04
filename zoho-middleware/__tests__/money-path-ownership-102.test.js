@@ -51,6 +51,22 @@ describe('classifyTxnOwnership', function () {
   });
 });
 
+describe('isCanonicalTxnId (review CR-01)', function () {
+  test.each(['50641064', '1', 'txn-own', 'tok-123'])('accepts %s', function (id) {
+    expect(moneyPath.isCanonicalTxnId(id)).toBe(true);
+  });
+  test.each([
+    ['leading zero', '050641064'],
+    ['zero', '0'],
+    ['beyond safe integer', '12345678901234567890'],
+    ['empty', ''],
+    ['number', 50641064],
+    ['null', null]
+  ])('rejects %s', function (label, id) {
+    expect(moneyPath.isCanonicalTxnId(id)).toBe(false);
+  });
+});
+
 describe('voidIfOwned', function () {
   var helcim, mailer, cache;
   beforeEach(function () {
@@ -76,10 +92,32 @@ describe('voidIfOwned', function () {
     expect(r.ownership).toBe(cls);
   });
 
-  test('readback rejection -> voids once', async function () {
+  // Review CR-01: ownership that cannot be proven must not void (fail closed).
+  test('readback rejection -> no void, staff alert', async function () {
     helcim.getCardTransactionById = jest.fn().mockRejectedValue(new Error('boom'));
-    await moneyPath.voidIfOwned(helcim, 'tok-1', REF_A, { mailer: mailer, cache: cache });
-    expect(helcim.voidTransaction).toHaveBeenCalledTimes(1);
+    var r = await moneyPath.voidIfOwned(helcim, 'tok-1', REF_A, { mailer: mailer, cache: cache });
+    expect(helcim.voidTransaction).not.toHaveBeenCalled();
+    expect(r.voided).toBe(false);
+    expect(r.ownership).toBe('unverifiable');
+    expect(mailer.sendVoidFailureAlert).toHaveBeenCalledTimes(1);
+    expect(mailer.sendVoidFailureAlert.mock.calls[0][0].error).toContain('not voided');
+  });
+
+  test('non-object readback -> no void, staff alert', async function () {
+    helcim.getCardTransactionById = jest.fn().mockResolvedValue(null);
+    var r = await moneyPath.voidIfOwned(helcim, 'tok-1', REF_A, { mailer: mailer, cache: cache });
+    expect(helcim.voidTransaction).not.toHaveBeenCalled();
+    expect(r.voided).toBe(false);
+    expect(r.ownership).toBe('unverifiable');
+    expect(mailer.sendVoidFailureAlert).toHaveBeenCalledTimes(1);
+  });
+
+  test('non-canonical numeric id -> no readback, no void', async function () {
+    helcim.getCardTransactionById = jest.fn().mockResolvedValue({ invoiceNumber: '', amount: 5 });
+    var r = await moneyPath.voidIfOwned(helcim, '050641064', REF_A, { mailer: mailer, cache: cache });
+    expect(helcim.getCardTransactionById).not.toHaveBeenCalled();
+    expect(helcim.voidTransaction).not.toHaveBeenCalled();
+    expect(r.voided).toBe(false);
   });
 
   test('foreign -> no void, alert + eventLog', async function () {

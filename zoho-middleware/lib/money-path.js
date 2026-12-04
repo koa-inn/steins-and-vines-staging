@@ -171,6 +171,18 @@ function rejectWithVoid(res, body, status, errorMsg, deps) {
 var WEB_REF_RE = /^WEB-[0-9a-f]{16}$/;
 
 /**
+ * A transaction id is canonical when the readback (raw string in the URL) and
+ * the void (all-digit ids are sent as integers) are certain to address the
+ * same Helcim transaction. An all-digit id must therefore have no leading zero
+ * and fit a safe integer; other strings pass through both calls unchanged.
+ */
+function isCanonicalTxnId(id) {
+  if (typeof id !== 'string' || id.length === 0) return false;
+  if (!/^\d+$/.test(id)) return true;
+  return /^[1-9]\d{0,14}$/.test(id);
+}
+
+/**
  * Classify whether a Helcim transaction (as read back) belongs to this checkout.
  *   unverifiable - readback missing / not an object
  *   legacy       - transaction carries no reference (pre-binding)
@@ -209,7 +221,10 @@ function alertForeignTxnOnce(cacheLib, mailer, payload) {
 /**
  * Void a charged transaction only if it is ours (or carries no reference).
  * A transaction whose reference differs from expectedRef is NOT voided; staff
- * are alerted instead. A helcim without a readback function voids immediately.
+ * are alerted instead. Fails closed: when ownership cannot be proven (readback
+ * failed or returned nothing usable, or the id is not canonical) nothing is
+ * voided and staff are alerted to check Helcim by hand.
+ * A helcim without a readback function voids immediately.
  *
  * @param {object} helcim
  * @param {string} token       - Helcim transaction id
@@ -242,6 +257,28 @@ function voidIfOwned(helcim, token, expectedRef, opts) {
     return { voided: true, ownership: ownership };
   }
 
+  function skipUnverifiable(why) {
+    log.error('[money-path] Not voiding txn=' + token + ' phase=' + phase + ' — ownership unverifiable: ' + why);
+    eventLog.logEvent('checkout.void_skipped_unverifiable', { phase: phase, reason: String(reason).substring(0, 80) });
+    captureExceptionSafe(new Error('Void skipped: payment ownership unverifiable'), {
+      level: 'warning',
+      tags: { reqId: o.reqId || null, txnId: token, phase: phase }
+    });
+    var cacheLib = o.cache;
+    if (!cacheLib) { try { cacheLib = require('./cache'); } catch { cacheLib = null; } }
+    return alertForeignTxnOnce(cacheLib, mailer, {
+      txnId: token,
+      amount: 0,
+      error: 'Payment was not voided: its ownership could not be verified (' + why + '). ' +
+        (reason ? reason + '. ' : '') + 'Check Helcim and void by hand if this charge has no order.',
+      timestamp: new Date().toISOString()
+    }).then(function () { return { voided: false, ownership: 'unverifiable' }; });
+  }
+
+  if (!isCanonicalTxnId(token)) {
+    return skipUnverifiable('malformed transaction id');
+  }
+
   if (typeof helcim.getCardTransactionById !== 'function') {
     return Promise.resolve(doVoid('legacy'));
   }
@@ -250,6 +287,7 @@ function voidIfOwned(helcim, token, expectedRef, opts) {
   try { readP = Promise.resolve(helcim.getCardTransactionById(token)); } catch (e) { readP = Promise.reject(e); }
   return readP.then(function (readback) {
     var cls = classifyTxnOwnership(readback, expectedRef);
+    if (cls === 'unverifiable') return skipUnverifiable('empty readback');
     if (cls !== 'foreign') return doVoid(cls);
     log.error('[money-path] Refusing to void foreign txn=' + token + ' phase=' + phase);
     eventLog.logEvent('checkout.void_refused_foreign_txn', { phase: phase, reason: String(reason).substring(0, 80) });
@@ -266,8 +304,7 @@ function voidIfOwned(helcim, token, expectedRef, opts) {
       timestamp: new Date().toISOString()
     }).then(function () { return { voided: false, ownership: 'foreign' }; });
   }, function (rbErr) {
-    log.warn('[money-path] Ownership readback failed for txn=' + token + ': ' + (rbErr && rbErr.message));
-    return doVoid('unverifiable');
+    return skipUnverifiable('readback failed: ' + ((rbErr && rbErr.message) || 'unknown error'));
   });
 }
 
@@ -543,6 +580,7 @@ module.exports = {
   markTxnUsed: markTxnUsed,
   rejectWithVoid: rejectWithVoid,
   WEB_REF_RE: WEB_REF_RE,
+  isCanonicalTxnId: isCanonicalTxnId,
   classifyTxnOwnership: classifyTxnOwnership,
   voidIfOwned: voidIfOwned,
   alertForeignTxnOnce: alertForeignTxnOnce,

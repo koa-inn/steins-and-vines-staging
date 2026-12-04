@@ -233,3 +233,40 @@ describe('ownership gate on a well-formed checkout', function () {
     expect(r2.status).not.toBe(409);
   });
 });
+
+// Review CR-01: ownership that cannot be proven must fail closed.
+describe('ownership cannot be verified (review CR-01)', function () {
+  test('early reject with readback failure -> 400, no void, staff alert', async function () {
+    helcimLib.getCardTransactionById.mockRejectedValue(new Error('helcim timeout'));
+    var res = await request(app).post('/api/checkout')
+      .send(body({ items: [], payment_token: 'txn-own', invoice_number: REF_OWN }));
+    await flush();
+    expect(res.status).toBe(400);
+    expect(helcimLib.voidTransaction).not.toHaveBeenCalled();
+    expect(mailer.sendVoidFailureAlert).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['payment_token', { payment_token: '050641064', invoice_number: REF_OWN }],
+    ['transaction_id', { transaction_id: '050641064' }],
+    ['payment_token with empty cart', { items: [], payment_token: '050641064', invoice_number: REF_OWN }]
+  ])('non-canonical numeric %s -> 400, no readback, no void', async function (label, overrides) {
+    helcimLib.getCardTransactionById.mockResolvedValue({ status: 'APPROVED', amount: 49.99, invoiceNumber: '' });
+    var res = await request(app).post('/api/checkout').send(body(overrides));
+    await flush();
+    expect(res.status).toBe(400);
+    expect(helcimLib.getCardTransactionById).not.toHaveBeenCalled();
+    expect(helcimLib.voidTransaction).not.toHaveBeenCalled();
+    expect(zohoApi.zohoPost).not.toHaveBeenCalled();
+  });
+
+  test('canonical numeric payment_token still passes the gate', async function () {
+    helcimLib.getCardTransactionById.mockResolvedValue({ status: 'APPROVED', amount: 49.99, invoiceNumber: REF_OWN });
+    var res = await request(app).post('/api/checkout')
+      .send(body({ payment_token: '50641064', invoice_number: REF_OWN }));
+    await flush();
+    expect(res.status).not.toBe(400);
+    expect(res.status).not.toBe(503);
+    expect(zohoApi.zohoPost).toHaveBeenCalledWith('/invoices', expect.anything());
+  });
+});

@@ -89,6 +89,15 @@ function rejectWithVoid(res, body, status, errorMsg, reqId) {
 router.post('/api/checkout', async function (req, res) {
   var body = req.body;
 
+  // Review CR-01: a payment id that the Helcim readback and void could resolve
+  // differently (leading zeros, beyond a safe integer) is refused before
+  // anything can void or book it. No void: nothing here is known to be ours.
+  if (body && ['payment_token', 'transaction_id'].some(function (k) {
+    return typeof body[k] === 'string' && body[k] && !moneyPath.isCanonicalTxnId(body[k]);
+  })) {
+    return res.status(400).json({ error: 'Invalid payment reference' });
+  }
+
   // --- Validate customer block ---
   // Reject via rejectWithVoid (not res.status directly): the card is already
   // charged in the HelcimPay iframe by the time we get here, so a bare reject
@@ -969,6 +978,8 @@ async function processCheckout(body, idempotencyKey, res, zohoOffline, reqId) {
         gateReadback = await helcimLib.getCardTransactionById(gateTxnId);
         gateOk = true;
       } catch (gateErr) {
+        // Not refused here: the captured-amount check further down reads the
+        // same transaction and fails closed (void + 4xx) when it cannot (H2).
         log.warn('[checkout] Ownership readback failed for txn=' + gateTxnId + ': ' + gateErr.message);
       }
       if (gateOk) {
