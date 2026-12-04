@@ -5326,17 +5326,27 @@ function getEffectiveMax(product) {
 // is Infinity for a kit without max_order_qty and truncates fractional kg stock;
 // /api/checkout rejects any line over 100, so the UI clamps here instead.
 function getLineQtyLimit(product) {
+  var itemType = product._item_type || product.item_type || 'kit';
+  var stockLimited = (itemType === 'ingredient' || itemType === 'service');
+  var stock = stockLimited ? parseFloat(product.stock) : undefined;
+  if (orderLimitIsLooseWeight(product.unit)) {
+    // Fractional kg stock is honoured (including under 1 kg, which
+    // getEffectiveMax would truncate to 0); max_order_qty still applies.
+    if (stockLimited && !(stock > 0)) return 0;
+    var kgLimit = orderLimitMaxQty(product.unit, stock, product.max_order_qty);
+    var maxOrder = parseInt(product.max_order_qty, 10);
+    return (maxOrder > 0) ? Math.min(kgLimit, maxOrder) : kgLimit;
+  }
   var base = getEffectiveMax(product);
   if (base <= 0) return 0;
-  var itemType = product._item_type || product.item_type || 'kit';
-  var stock = (itemType === 'ingredient' || itemType === 'service') ? parseFloat(product.stock) : undefined;
-  var limit = orderLimitMaxQty(product.unit, stock, product.max_order_qty);
-  if (orderLimitIsLooseWeight(product.unit)) {
-    // Fractional kg stock is honoured; max_order_qty still applies.
-    var maxOrder = parseInt(product.max_order_qty, 10);
-    return (maxOrder > 0) ? Math.min(limit, maxOrder) : limit;
-  }
-  return Math.min(base, limit);
+  return Math.min(base, orderLimitMaxQty(product.unit, stock, product.max_order_qty));
+}
+
+// Stock recorded on a cart line. Loose-weight (kg) stock keeps its fraction so
+// the checkout guard computes the same limit the catalogue page allowed.
+function getCartLineStock(product) {
+  var raw = (product.available !== undefined && product.available !== '') ? product.available : product.stock;
+  return isLooseWeightUnit(product.unit) ? (parseFloat(raw) || 0) : (parseInt(raw, 10) || 0);
 }
 
 // Cart line price. A Buy Kit ('kit-purchase') line is a take-home kit at the
@@ -5375,12 +5385,12 @@ function setReservationQty(product, qty) {
     }
   } else if (idx !== -1) {
     items[idx].qty = qty;
+    // Correct a kg line stored with truncated stock (review WR-04).
+    if (isLooseWeightUnit(product.unit)) items[idx].stock = getCartLineStock(product);
     // Reprice a kit-only line stored before the price fix (was $240, not $190).
     if (items[idx].item_type === 'kit-purchase') items[idx].price = getCartLinePrice(product);
   } else {
-    var effectiveStock = (product.available !== undefined && product.available !== '')
-      ? parseInt(product.available, 10) || 0
-      : parseInt(product.stock, 10) || 0;
+    var effectiveStock = getCartLineStock(product);
     items.push({
       name: product.name,
       brand: product.brand || '',
